@@ -262,60 +262,81 @@ pub(super) async fn check_init() -> ResultType<()> {
                     return Ok(());
                 }
 
-                let mut all = Display::all()?;
-                log::debug!("Initializing displays with fill_displays()");
-                {
-                    let temp_mouse_move_handle = input_service::TemporaryMouseMoveHandle::new();
-                    let move_mouse_to = |x, y| temp_mouse_move_handle.move_mouse_to(x, y);
-                    fill_displays(move_mouse_to, crate::get_cursor_pos, &mut all)?;
+                if let Err(err) = init_capturers(&mut lock) {
+                    // Nada de estado a medias: si no, la siguiente conexion se toma por
+                    // ya inicializada y, en modo virtual, los monitores quedan apagados.
+                    free_capturers(&mut lock);
+                    scrap::wayland::pipewire::close_virtual_session();
+                    return Err(err);
                 }
-                log::debug!("Attempting to fix logical size with try_fix_logical_size()");
-                try_fix_logical_size(&mut all);
                 *PIPEWIRE_INITIALIZED.write().unwrap() = true;
-                let num = all.len();
-                let primary = super::display_service::get_primary_2(&all);
-                let mut displays = super::display_service::update_sync_displays(&all);
-                for display in displays.iter_mut() {
-                    display.cursor_embedded = is_cursor_embedded();
-                }
-
-                let mut rects: Vec<((i32, i32), usize, usize)> = Vec::new();
-                for d in &all {
-                    rects.push((d.origin(), d.width(), d.height()));
-                }
-
-                log::debug!(
-                    "#displays={}, primary={}, rects: {:?}, cpus={}/{}",
-                    num,
-                    primary,
-                    rects,
-                    num_cpus::get_physical(),
-                    num_cpus::get()
-                );
-
-                // Create individual CapDisplayInfo for each display with its own capturer
-                for (idx, display) in all.into_iter().enumerate() {
-                    let capturer =
-                        Box::into_raw(Box::new(Capturer::new(display).with_context(|| {
-                            format!("Failed to create capturer for display {}", idx)
-                        })?));
-                    let capturer = CapturerPtr(capturer);
-
-                    let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
-                        rects: rects.clone(),
-                        displays: displays.clone(),
-                        num,
-                        primary,
-                        current: idx,
-                        capturer,
-                    }));
-
-                    lock.insert(idx, cap_display_info as u64);
-                }
             }
         }
     }
     Ok(())
+}
+
+fn init_capturers(cap_map: &mut HashMap<usize, u64>) -> ResultType<()> {
+    let mut all = Display::all()?;
+    log::debug!("Initializing displays with fill_displays()");
+    {
+        let temp_mouse_move_handle = input_service::TemporaryMouseMoveHandle::new();
+        let move_mouse_to = |x, y| temp_mouse_move_handle.move_mouse_to(x, y);
+        fill_displays(move_mouse_to, crate::get_cursor_pos, &mut all)?;
+    }
+    log::debug!("Attempting to fix logical size with try_fix_logical_size()");
+    try_fix_logical_size(&mut all);
+    let num = all.len();
+    let primary = super::display_service::get_primary_2(&all);
+    let mut displays = super::display_service::update_sync_displays(&all);
+    for display in displays.iter_mut() {
+        display.cursor_embedded = is_cursor_embedded();
+    }
+
+    let mut rects: Vec<((i32, i32), usize, usize)> = Vec::new();
+    for d in &all {
+        rects.push((d.origin(), d.width(), d.height()));
+    }
+
+    log::debug!(
+        "#displays={}, primary={}, rects: {:?}, cpus={}/{}",
+        num,
+        primary,
+        rects,
+        num_cpus::get_physical(),
+        num_cpus::get()
+    );
+
+    // Create individual CapDisplayInfo for each display with its own capturer
+    for (idx, display) in all.into_iter().enumerate() {
+        let capturer =
+            Box::into_raw(Box::new(Capturer::new(display).with_context(|| {
+                format!("Failed to create capturer for display {}", idx)
+            })?));
+        let capturer = CapturerPtr(capturer);
+
+        let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
+            rects: rects.clone(),
+            displays: displays.clone(),
+            num,
+            primary,
+            current: idx,
+            capturer,
+        }));
+
+        cap_map.insert(idx, cap_display_info as u64);
+    }
+    Ok(())
+}
+
+fn free_capturers(cap_map: &mut HashMap<usize, u64>) {
+    for (_, addr) in cap_map.drain() {
+        let cap_display_info: *mut CapDisplayInfo = addr as _;
+        unsafe {
+            let _box_capturer = Box::from_raw((*cap_display_info).capturer.0);
+            let _box_cap_display_info = Box::from_raw(cap_display_info);
+        }
+    }
 }
 
 pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, usize)> {
@@ -369,14 +390,7 @@ pub fn clear() {
     // enumeration path blocks the executor long enough to trip "deadline has elapsed" and spiral
     // into a restart loop. DRM availability is fixed at service start, so the cache stays valid.
     let mut write_lock = CAP_DISPLAY_INFO.write().unwrap();
-    for (_, addr) in write_lock.iter() {
-        let cap_display_info: *mut CapDisplayInfo = *addr as _;
-        unsafe {
-            let _box_capturer = Box::from_raw((*cap_display_info).capturer.0);
-            let _box_cap_display_info = Box::from_raw(cap_display_info);
-        }
-    }
-    write_lock.clear();
+    free_capturers(&mut write_lock);
 
     // Reset PipeWire initialization flag to allow recreation on next init
     *PIPEWIRE_INITIALIZED.write().unwrap() = false;

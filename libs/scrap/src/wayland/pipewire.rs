@@ -75,6 +75,21 @@ pub fn close_session() {
 }
 
 #[inline]
+/// Cierra la sesion solo si es de pantalla virtual: al fallar la captura hay que
+/// soltarla para que mutter recupere los monitores fisicos.
+pub fn close_virtual_session() {
+    let is_virtual = RDP_SESSION_INFO
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(false, |info| info.virtual_pipeline.is_some());
+    if is_virtual {
+        warn!("Closing the virtual display session after a capture failure");
+        close_session();
+    }
+}
+
+#[inline]
 pub fn is_rdp_session_hold() -> bool {
     RDP_SESSION_INFO.lock().unwrap().is_some()
 }
@@ -102,6 +117,13 @@ pub struct RdpSessionInfo {
     pub session: dbus::Path<'static>,
     pub is_support_restore_token: bool,
     pub resolution: Arc<Mutex<Option<(usize, usize)>>>,
+    /// Solo en modo pantalla virtual: pipeline unico que hace de ancla y de
+    /// captura. Mutter crea el monitor virtual cuando un consumidor negocia
+    /// formato y lo destruye cuando no queda ninguno, asi que vive toda la sesion.
+    /// No puede haber un segundo pipeline: con un fd duplicado se mezclan dos
+    /// clientes PipeWire en el mismo socket, y aun con conexion propia el segundo
+    /// consumidor no recibe frames si la pantalla esta quieta.
+    virtual_pipeline: Option<Arc<SharedPipeline>>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct PwStreamInfo {
@@ -150,6 +172,8 @@ pub struct PipeWireCapturable {
     // connection needs to be kept alive for recording
     dbus_conn: Arc<SyncConnection>,
     fd: OwnedFd,
+    /// Pipeline ya en marcha que debe reutilizarse (pantalla virtual).
+    shared_pipeline: Option<Arc<SharedPipeline>>,
     path: u64,
     source_type: u64,
     pub primary: bool,
@@ -164,24 +188,32 @@ impl PipeWireCapturable {
         fd: OwnedFd,
         resolution: Arc<Mutex<Option<(usize, usize)>>>,
         stream: &PwStreamInfo,
+        shared_pipeline: Option<Arc<SharedPipeline>>,
     ) -> Self {
         // alternative to get screen resolution as stream.size is not always correct ex: on fractional scaling
         // https://github.com/rustdesk/rustdesk/issues/6116#issuecomment-1817724244
-        let physical_size = get_res(Self {
-            dbus_conn: conn.clone(),
-            fd: fd.clone(),
-            path: stream.path,
-            source_type: stream.source_type,
-            primary: false,
-            position: stream.position,
-            logical_size: stream.size,
-            physical_size: (0, 0),
-        })
-        .unwrap_or(stream.size);
+        // El virtual ya tiene el tamano que se le pidio en los caps.
+        let physical_size = if shared_pipeline.is_some() {
+            stream.size
+        } else {
+            get_res(Self {
+                dbus_conn: conn.clone(),
+                fd: fd.clone(),
+                shared_pipeline: None,
+                path: stream.path,
+                source_type: stream.source_type,
+                primary: false,
+                position: stream.position,
+                logical_size: stream.size,
+                physical_size: (0, 0),
+            })
+            .unwrap_or(stream.size)
+        };
         *resolution.lock().unwrap() = Some(physical_size);
         Self {
             dbus_conn: conn,
             fd,
+            shared_pipeline,
             path: stream.path,
             source_type: stream.source_type,
             primary: false,
@@ -210,6 +242,7 @@ impl Capturable for PipeWireCapturable {
         let type_str = match self.source_type {
             1 => "Desktop",
             2 => "Window",
+            SOURCE_TYPE_VIRTUAL => "Virtual",
             _ => "Unknow",
         };
         format!("Pipewire {}, path: {}", type_str, self.path)
@@ -251,12 +284,36 @@ fn get_res(capturable: PipeWireCapturable) -> Result<(usize, usize), Box<dyn Err
     }
 }
 
+/// Pipeline de GStreamer en marcha; se detiene al soltarse el ultimo `Arc`.
+pub struct SharedPipeline {
+    pipeline: gst::Pipeline,
+    appsink: AppSink,
+}
+
+impl Drop for SharedPipeline {
+    fn drop(&mut self) {
+        if let Err(err) = self.pipeline.set_state(gst::State::Null) {
+            warn!("Failed to stop GStreamer pipeline: {}.", err);
+        }
+        // Wait for state change to complete to avoid races during PipeWire teardown.
+        let _ = self.pipeline.get_state(gst::ClockTime::from_mseconds(2000));
+    }
+}
+
+impl SharedPipeline {
+    fn is_playing(&self) -> bool {
+        let (result, state, _) = self.pipeline.get_state(gst::ClockTime::from_mseconds(0));
+        result.is_ok() && state == gst::State::Playing
+    }
+}
+
 pub struct PipeWireRecorder {
     buffer: Option<gst::MappedBuffer<gst::buffer::Readable>>,
     buffer_cropped: Vec<u8>,
     pix_fmt: String,
     is_cropped: bool,
-    pipeline: gst::Pipeline,
+    // Se guarda por su Drop: el ultimo dueno detiene el pipeline.
+    _pipeline: Arc<SharedPipeline>,
     appsink: AppSink,
     width: usize,
     height: usize,
@@ -265,6 +322,31 @@ pub struct PipeWireRecorder {
 
 impl PipeWireRecorder {
     pub fn new(capturable: PipeWireCapturable) -> ResultType<Self> {
+        let shared = match capturable.shared_pipeline.clone() {
+            Some(shared) => {
+                // Un pipeline muerto no se recupera solo: mejor fallar y que se
+                // cierre la sesion para crear otra.
+                if !shared.is_playing() {
+                    bail!("The virtual display pipeline is not playing");
+                }
+                shared
+            }
+            None => Arc::new(Self::start_pipeline(&capturable)?),
+        };
+        Ok(Self {
+            appsink: shared.appsink.clone(),
+            _pipeline: shared,
+            buffer: None,
+            pix_fmt: "".into(),
+            width: 0,
+            height: 0,
+            buffer_cropped: vec![],
+            is_cropped: false,
+            saved_raw_data: Vec::new(),
+        })
+    }
+
+    fn start_pipeline(capturable: &PipeWireCapturable) -> ResultType<SharedPipeline> {
         let pipeline = gst::Pipeline::new(None);
 
         let src = gst::ElementFactory::make("pipewiresrc", None)?;
@@ -295,15 +377,24 @@ impl PipeWireRecorder {
         let appsink = sink
             .dynamic_cast::<AppSink>()
             .map_err(|_| GStreamerError("Sink element is expected to be an appsink!".into()))?;
+        // En un monitor virtual el tamano lo decide el consumidor: si los caps no
+        // lo fijan, mutter negocia el minimo (1x1). videoconvert no escala, asi que
+        // el tamano se propaga aguas arriba hasta pipewiresrc.
+        let virtual_size = if capturable.source_type == SOURCE_TYPE_VIRTUAL {
+            Some(virtual_display_size())
+        } else {
+            None
+        };
         let mut caps = gst::Caps::new_empty();
-        caps.merge_structure(gst::structure::Structure::new(
-            "video/x-raw",
-            &[("format", &"BGRx")],
-        ));
-        caps.merge_structure(gst::structure::Structure::new(
-            "video/x-raw",
-            &[("format", &"RGBx")],
-        ));
+        for format in ["BGRx", "RGBx"] {
+            let mut structure = gst::structure::Structure::builder("video/x-raw").field("format", &format);
+            if let Some((w, h)) = virtual_size {
+                structure = structure
+                    .field("width", &(w as i32))
+                    .field("height", &(h as i32));
+            }
+            caps.merge_structure(structure.build());
+        }
         appsink.set_caps(Some(&caps));
 
         // [Workaround]
@@ -340,17 +431,7 @@ impl PipeWireRecorder {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
 
-        Ok(Self {
-            pipeline,
-            appsink,
-            buffer: None,
-            pix_fmt: "".into(),
-            width: 0,
-            height: 0,
-            buffer_cropped: vec![],
-            is_cropped: false,
-            saved_raw_data: Vec::new(),
-        })
+        Ok(SharedPipeline { pipeline, appsink })
     }
 }
 
@@ -450,16 +531,6 @@ impl Recorder for PipeWireRecorder {
                 &self.pix_fmt
             )))),
         }
-    }
-}
-
-impl Drop for PipeWireRecorder {
-    fn drop(&mut self) {
-        if let Err(err) = self.pipeline.set_state(gst::State::Null) {
-            warn!("Failed to stop GStreamer pipeline: {}.", err);
-        }
-        // Wait for state change to complete to avoid races during PipeWire teardown.
-        let _ = self.pipeline.get_state(gst::ClockTime::from_mseconds(2000));
     }
 }
 
@@ -566,22 +637,28 @@ fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<P
                         position: (0, 0),
                         size: (0, 0),
                     };
-                    let v = attributes
-                        .get("size")?
-                        .as_iter()?
-                        .filter_map(|v| {
-                            Some(
-                                v.as_iter()?
-                                    .map(|x| x.as_i64().unwrap_or(0))
-                                    .collect::<Vec<i64>>(),
-                            )
-                        })
-                        .next();
+                    // `size` es opcional: un stream VIRTUAL no lo trae (el monitor
+                    // se dimensiona al negociar formato). Antes se usaba `?` y el
+                    // stream entero se descartaba.
+                    let v = attributes.get("size").and_then(|size| {
+                        size.as_iter()?
+                            .filter_map(|v| {
+                                Some(
+                                    v.as_iter()?
+                                        .map(|x| x.as_i64().unwrap_or(0))
+                                        .collect::<Vec<i64>>(),
+                                )
+                            })
+                            .next()
+                    });
                     if let Some(v) = v {
                         if v.len() == 2 {
                             info.size.0 = v[0] as _;
                             info.size.1 = v[1] as _;
                         }
+                    }
+                    if info.source_type == SOURCE_TYPE_VIRTUAL && info.size == (0, 0) {
+                        info.size = virtual_display_size();
                     }
                     if let Some(pos) = attributes.get("position") {
                         let v = pos
@@ -614,6 +691,161 @@ static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
+
+// ---- Modo pantalla virtual (GNOME/mutter) ----
+//
+// En vez de compartir un monitor fisico, se pide al portal ScreenCast una fuente
+// VIRTUAL: mutter crea un "Virtual remote monitor" del tamano que negocie el
+// consumidor y lo destruye al cerrar la sesion. Se deja como unica pantalla
+// (los fisicos se apagan con una config TEMPORAL de mutter, que mutter descarta
+// solo cuando el virtual desaparece).
+//
+// Motivo: el permiso que guarda el portal (restore token) de un monitor fisico
+// esta ligado a la identidad de su EDID. Si el EDID no se lee (pasa con amdgpu
+// en kernel 7.0.0-44 sobre HDMI, o sin monitor conectado), GNOME no reconoce el
+// monitor y vuelve a pedir que se elija pantalla. El token de un monitor virtual
+// no depende de ningun hardware y se restaura siempre sin dialogo.
+//
+// El token virtual se guarda aparte del fisico para poder cambiar de modo sin
+// invalidar ninguno de los dos.
+const VIRTUAL_RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token-virtual";
+/// Opcion (`sehcontrol --option wayland-virtual-display Y`): activa el modo.
+pub const OPTION_VIRTUAL_DISPLAY: &str = "wayland-virtual-display";
+/// Opcion con la resolucion del monitor virtual, formato "1920x1080".
+pub const OPTION_VIRTUAL_DISPLAY_RESOLUTION: &str = "wayland-virtual-display-resolution";
+/// Tipo de fuente VIRTUAL del portal ScreenCast (MONITOR=1, WINDOW=2, VIRTUAL=4).
+const SOURCE_TYPE_VIRTUAL: u64 = 4;
+const DEFAULT_VIRTUAL_DISPLAY_SIZE: (usize, usize) = (1920, 1080);
+const MUTTER_DISPLAY_CONFIG_DEST: &str = "org.gnome.Mutter.DisplayConfig";
+const MUTTER_DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+const MUTTER_DISPLAY_CONFIG_IFACE: &str = "org.gnome.Mutter.DisplayConfig";
+/// Fabricante/modelo con los que mutter anuncia sus monitores virtuales.
+const MUTTER_VIRTUAL_VENDOR: &str = "MetaVendor";
+const MUTTER_VIRTUAL_PRODUCT: &str = "Virtual remote monitor";
+
+type MutterMonitorSpec = (String, String, String, String);
+type MutterMode = (String, i32, i32, f64, f64, Vec<f64>, PropMap);
+type MutterMonitor = (MutterMonitorSpec, Vec<MutterMode>, PropMap);
+type MutterLogicalMonitor = (i32, i32, f64, u32, bool, Vec<MutterMonitorSpec>, PropMap);
+type MutterLogicalMonitorConfig = (i32, i32, f64, u32, bool, Vec<(String, String, PropMap)>);
+
+/// Modo pantalla virtual activo. Solo en el camino ScreenCast (`--server`), que
+/// es el unico con restore token; el de RemoteDesktop no lo soporta.
+fn is_virtual_display_mode() -> bool {
+    is_server_running() && config::Config::get_option(OPTION_VIRTUAL_DISPLAY) == "Y"
+}
+
+/// Clave de config donde se guarda el restore token del modo correspondiente.
+fn restore_token_conf_key(virtual_mode: bool) -> &'static str {
+    if virtual_mode {
+        VIRTUAL_RESTORE_TOKEN_CONF_KEY
+    } else {
+        RESTORE_TOKEN_CONF_KEY
+    }
+}
+
+/// Resolucion configurada para el monitor virtual. Valores ilegibles o fuera de
+/// rango caen al defecto en vez de pedirle a mutter algo absurdo.
+fn virtual_display_size() -> (usize, usize) {
+    parse_virtual_display_size(&config::Config::get_option(OPTION_VIRTUAL_DISPLAY_RESOLUTION))
+        .unwrap_or(DEFAULT_VIRTUAL_DISPLAY_SIZE)
+}
+
+fn parse_virtual_display_size(value: &str) -> Option<(usize, usize)> {
+    let (w, h) = value.trim().to_lowercase().split_once('x').map(|(w, h)| (w.trim().to_owned(), h.trim().to_owned()))?;
+    let (w, h) = (w.parse::<usize>().ok()?, h.parse::<usize>().ok()?);
+    ((640..=7680).contains(&w) && (480..=4320).contains(&h)).then_some((w, h))
+}
+
+/// Deja el monitor virtual recien creado como unica pantalla, primaria y en 0,0.
+///
+/// Mutter solo crea el monitor cuando el stream ya tiene formato negociado, asi
+/// que se espera a que aparezca. La config se aplica con el metodo TEMPORAL (1):
+/// no se guarda en monitors.xml, y cuando el virtual desaparece mutter vuelve
+/// por si solo a la config guardada de los monitores fisicos.
+fn make_virtual_display_exclusive(width: usize, height: usize) -> Result<(), Box<dyn Error>> {
+    let conn = SyncConnection::new_session()?;
+    let proxy = conn.with_proxy(
+        MUTTER_DISPLAY_CONFIG_DEST,
+        MUTTER_DISPLAY_CONFIG_PATH,
+        Duration::from_secs(5),
+    );
+    for _ in 0..50 {
+        let (serial, monitors, _logical, _props): (
+            u32,
+            Vec<MutterMonitor>,
+            Vec<MutterLogicalMonitor>,
+            PropMap,
+        ) = proxy.method_call(MUTTER_DISPLAY_CONFIG_IFACE, "GetCurrentState", ())?;
+        let virtual_monitor = monitors.iter().find_map(|(spec, modes, _)| {
+            if spec.1 != MUTTER_VIRTUAL_VENDOR || spec.2 != MUTTER_VIRTUAL_PRODUCT {
+                return None;
+            }
+            // El modo del virtual es el tamano negociado; si aun no coincide con
+            // el pedido, la negociacion no ha terminado y se reintenta.
+            modes
+                .iter()
+                .find(|m| m.1 as usize == width && m.2 as usize == height)
+                .map(|m| (spec.0.clone(), m.0.clone()))
+        });
+        if let Some((connector, mode_id)) = virtual_monitor {
+            let logical: Vec<MutterLogicalMonitorConfig> =
+                vec![(0, 0, 1.0, 0, true, vec![(connector.clone(), mode_id.clone(), PropMap::new())])];
+            proxy.method_call::<(), _, _, _>(
+                MUTTER_DISPLAY_CONFIG_IFACE,
+                "ApplyMonitorsConfig",
+                (serial, 1u32, logical, PropMap::new()),
+            )?;
+            debug!("Virtual display {} ({}) set as the only display", connector, mode_id);
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(Box::new(DBusError(format!(
+        "Virtual monitor {}x{} did not appear in mutter",
+        width, height
+    ))))
+}
+
+/// Arranca el pipeline del stream virtual y deja el virtual como unica pantalla.
+/// Si el pipeline no llega a reproducir es un error: sin el no hay captura. Si lo
+/// que falla es apagar los monitores fisicos, se registra y se sigue.
+fn setup_virtual_display(
+    conn: &Arc<SyncConnection>,
+    fd: &OwnedFd,
+    streams: &mut [PwStreamInfo],
+) -> Result<Arc<SharedPipeline>, Box<dyn Error>> {
+    let stream = streams
+        .iter_mut()
+        .find(|s| s.source_type == SOURCE_TYPE_VIRTUAL)
+        .ok_or("The portal did not return a virtual stream")?;
+    let (width, height) = virtual_display_size();
+    stream.size = (width, height);
+    // Tras la config "solo virtual" el monitor queda en 0,0.
+    stream.position = (0, 0);
+    let pipeline = PipeWireRecorder::start_pipeline(&PipeWireCapturable {
+        dbus_conn: conn.clone(),
+        fd: fd.clone(),
+        shared_pipeline: None,
+        path: stream.path,
+        source_type: stream.source_type,
+        primary: true,
+        position: (0, 0),
+        logical_size: (width, height),
+        physical_size: (width, height),
+    })?;
+    if !pipeline.is_playing() {
+        return Err("The virtual display pipeline did not start".into());
+    }
+    if let Err(err) = make_virtual_display_exclusive(width, height) {
+        warn!("Failed to make the virtual display the only display: {}", err);
+    }
+    // La disposicion de monitores acaba de cambiar: que display.rs la relea, y
+    // como la posicion ya se conoce, no hace falta sondearla moviendo el raton.
+    clear_wayland_displays_cache();
+    HAS_POSITION_ATTR.store(true, Ordering::SeqCst);
+    Ok(Arc::new(pipeline))
+}
 
 pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
     let conn = SyncConnection::new_session()?;
@@ -759,8 +991,9 @@ fn on_create_session_response(
         let mut args: PropMap = HashMap::new();
         // See `is_server_running()` to understand the following code.
         if is_server_running() {
+            let virtual_mode = is_virtual_display_mode();
             if is_support_restore_token {
-                let restore_token = config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY);
+                let restore_token = config::LocalConfig::get_option(restore_token_conf_key(virtual_mode));
                 if !restore_token.is_empty() {
                     args.insert(RESTORE_TOKEN.to_string(), Variant(Box::new(restore_token)));
                 }
@@ -773,10 +1006,14 @@ fn on_create_session_response(
                 Variant(Box::new(select_sources_handle_token.to_string())),
             );
             // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html
-            if is_server_running() {
-                args.insert("multiple".into(), Variant(Box::new(true)));
-            }
-            args.insert("types".into(), Variant(Box::new(1u32))); //| 2u32)));
+            // En modo virtual se pide un unico monitor virtual (tipo 4).
+            args.insert("multiple".into(), Variant(Box::new(!virtual_mode)));
+            let source_types: u32 = if virtual_mode {
+                SOURCE_TYPE_VIRTUAL as u32
+            } else {
+                1u32 //| 2u32
+            };
+            args.insert("types".into(), Variant(Box::new(source_types)));
 
             if capture_cursor {
                 get_available_cursor_modes().ok().map(|modes| {
@@ -931,7 +1168,7 @@ fn on_start_response(
                 if let Some(restore_token) = r.results.get(RESTORE_TOKEN) {
                     if let Some(restore_token) = restore_token.as_str() {
                         config::LocalConfig::set_option(
-                            RESTORE_TOKEN_CONF_KEY.to_owned(),
+                            restore_token_conf_key(is_virtual_display_mode()).to_owned(),
                             restore_token.to_owned(),
                         );
                     }
@@ -960,8 +1197,14 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
     };
 
     if rdp_connection.is_none() {
-        let (conn, fd, streams, session, is_support_restore_token) = request_remote_desktop(false)?;
+        let (conn, fd, mut streams, session, is_support_restore_token) =
+            request_remote_desktop(false)?;
         let conn = Arc::new(conn);
+        let virtual_pipeline = if is_virtual_display_mode() {
+            Some(setup_virtual_display(&conn, &fd, &mut streams)?)
+        } else {
+            None
+        };
 
         let rdp_info = RdpSessionInfo {
             conn,
@@ -970,6 +1213,7 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
             session,
             is_support_restore_token,
             resolution: Arc::new(Mutex::new(None)),
+            virtual_pipeline,
         };
         *rdp_connection = Some(rdp_info);
     }
@@ -990,6 +1234,7 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
                 rdp_info.fd.clone(),
                 rdp_info.resolution.clone(),
                 s,
+                rdp_info.virtual_pipeline.clone(),
             )
         })
         .collect())
@@ -1425,6 +1670,7 @@ fn fill_multi_matched_positions_cursor(
                 let mut rec = PipeWireRecorder::new(PipeWireCapturable {
                     dbus_conn: conn.clone(),
                     fd: fd.clone(),
+                    shared_pipeline: None,
                     path: pw_stream_with_cursor.path,
                     source_type: pw_stream_with_cursor.source_type,
                     primary: false,
@@ -1553,4 +1799,25 @@ fn sort_streams(
     }
     *streams = sorted_streams;
     *shared_displays = sorted_shared_displays;
+}
+
+#[cfg(test)]
+mod virtual_display_tests {
+    use super::parse_virtual_display_size;
+
+    #[test]
+    fn parses_valid_resolutions() {
+        assert_eq!(parse_virtual_display_size("1920x1080"), Some((1920, 1080)));
+        assert_eq!(parse_virtual_display_size(" 2560X1440 "), Some((2560, 1440)));
+        assert_eq!(parse_virtual_display_size("1366 x 768"), Some((1366, 768)));
+    }
+
+    #[test]
+    fn rejects_garbage_and_out_of_range() {
+        assert_eq!(parse_virtual_display_size(""), None);
+        assert_eq!(parse_virtual_display_size("1920"), None);
+        assert_eq!(parse_virtual_display_size("axb"), None);
+        assert_eq!(parse_virtual_display_size("1x1"), None);
+        assert_eq!(parse_virtual_display_size("99999x99999"), None);
+    }
 }
