@@ -189,7 +189,10 @@ jobs:
           prefix-key: sehcontrol-windows-installer
           cache-on-failure: true
 
+      # cmd, como en el PC de desarrollo: desde PowerShell 7 (el shell por defecto)
+      # el powershell 5 que lanza build.py hereda sus modulos y Expand-Archive falla.
       - name: Build installer
+        shell: cmd
         run: python .\build.py --portable --flutter --hwcodec --vram --screencam
 
       - name: Verify installer
