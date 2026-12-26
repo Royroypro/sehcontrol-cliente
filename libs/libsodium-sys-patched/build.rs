@@ -41,7 +41,11 @@ fn main() {
     let target_is_windows = target.contains("windows");
     let target_is_msvc = target.contains("msvc");
 
-    let lib_dir_isset = env::var("SODIUM_LIB_DIR").is_ok() && !target_is_windows;
+    let target_lib_dir_var = target_lib_dir_var();
+    println!("cargo:rerun-if-env-changed={}", target_lib_dir_var);
+    let lib_dir_isset = (env::var(&target_lib_dir_var).is_ok()
+        || env::var("SODIUM_LIB_DIR").is_ok())
+        && !target_is_windows;
     let use_pkg_isset = if cfg!(feature = "use-pkg-config") {
         true
     } else {
@@ -72,11 +76,26 @@ fn main() {
     }
 }
 
+/* Per-target override of SODIUM_LIB_DIR, e.g.
+SODIUM_LIB_DIR_armv7_linux_androideabi. When cross-compiling, this crate is
+built twice in one cargo run: for the target and for the host (the main
+crate's build script depends on hbb_common), and one directory cannot serve
+both architectures.
+*/
+fn target_lib_dir_var() -> String {
+    format!(
+        "SODIUM_LIB_DIR_{}",
+        env::var("TARGET").unwrap_or_default().replace('-', "_")
+    )
+}
+
 /* Must be called when SODIUM_LIB_DIR is set to any value
 This function will set `cargo` flags.
 */
 fn find_libsodium_env() {
-    let lib_dir = env::var("SODIUM_LIB_DIR").unwrap(); // cannot fail
+    let lib_dir = env::var(target_lib_dir_var())
+        .or_else(|_| env::var("SODIUM_LIB_DIR"))
+        .unwrap(); // cannot fail
 
     println!("cargo:rustc-link-search=native={}", lib_dir);
     let mode = if env::var("SODIUM_SHARED").is_ok() {

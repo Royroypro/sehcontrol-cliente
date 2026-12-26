@@ -103,7 +103,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake g++ gcc-multilib g++-multilib \
-            libclang-dev llvm-dev nasm ninja-build pkg-config
+            libclang-dev libsodium-dev llvm-dev nasm ninja-build pkg-config
 
       - name: Adapt Windows-only settings
         run: |
@@ -168,8 +168,11 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
-          SODIUM_LIB_DIR: /opt/artifacts/vcpkg/installed/${{ matrix.triplet }}/lib
+          # Para el build script, que corre en el runner (x86_64).
+          SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
         run: |
+          target_var="SODIUM_LIB_DIR_$(echo "${{ matrix.target }}" | tr - _)"
+          export "$target_var=$VCPKG_ROOT/installed/${{ matrix.triplet }}/lib"
           cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
           bash "./flutter/${{ matrix.script }}"
           out="jniLibs/${{ matrix.abi }}"
