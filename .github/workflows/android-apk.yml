@@ -1,0 +1,245 @@
+# APK universal de Android (32 y 64 bits).
+#
+# Hay telefonos con Android 14 y procesador de 64 bits cuyo sistema es de 32
+# bits (p. ej. Samsung Galaxy A13, SM-A135M). Un APK que solo lleve arm64-v8a
+# sale ahi como "no compatible". Este flujo empaqueta las dos arquitecturas.
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "build/android-*"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.75"
+  CARGO_NDK_VERSION: "3.1.2"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  NDK_VERSION: "r28c"
+  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+
+jobs:
+  bridge:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake g++ libclang-dev libgtk-3-dev \
+            llvm-dev nasm ninja-build pkg-config
+
+      # Rutas de Windows fijadas con force=true: anulan el entorno del runner.
+      - name: Drop Windows-only cargo settings
+        run: sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
+          cache: true
+
+      - name: Generate bridge
+        run: |
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features uuid --locked
+          sed -i 's/extended_text: 14.0.0/extended_text: 13.0.0/' flutter/pubspec.yaml
+          (cd flutter && flutter pub get)
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge
+          if-no-files-found: error
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  native:
+    needs: bridge
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+            triplet: arm64-android
+            ndk_lib: aarch64-linux-android
+            script: ndk_arm64.sh
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+            triplet: arm-neon-android
+            ndk_lib: arm-linux-androideabi
+            script: ndk_arm.sh
+    env:
+      VCPKG_ROOT: /opt/artifacts/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: /home/runner/vcpkg-cache
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake g++ gcc-multilib g++-multilib \
+            libclang-dev llvm-dev nasm ninja-build pkg-config
+
+      - name: Adapt Windows-only settings
+        run: |
+          sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+          # El libsodium-sys vendorizado no trae el codigo C de libsodium, asi
+          # que la libreria tiene que salir de vcpkg tambien en Android.
+          jq '(.dependencies[] | select(type == "object" and .name == "libsodium") | .platform) = "android"' \
+            vcpkg.json > /tmp/vcpkg.json
+          mv /tmp/vcpkg.json vcpkg.json
+
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-android-${{ matrix.triplet }}-${{ env.NDK_VERSION }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**') }}
+
+      - name: Build C/C++ dependencies
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          sudo mkdir -p "$VCPKG_ROOT"
+          sudo chown "$USER" "$VCPKG_ROOT"
+          git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT_ID"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          if ! ./flutter/build_android_deps.sh "${{ matrix.abi }}"; then
+            find "$VCPKG_ROOT/buildtrees" -name '*-err.log' -size +0 -exec tail -n 60 {} +
+            exit 1
+          fi
+          test -f "$VCPKG_ROOT/installed/${{ matrix.triplet }}/lib/libsodium.a"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+          path: ./
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: sehcontrol-android-apk
+          key: ${{ matrix.target }}
+
+      - name: Build Rust library
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+          SODIUM_LIB_DIR: /opt/artifacts/vcpkg/installed/${{ matrix.triplet }}/lib
+        run: |
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+          bash "./flutter/${{ matrix.script }}"
+          out="jniLibs/${{ matrix.abi }}"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          mkdir -p "$out"
+          # El nombre debe llevar "lib": Kotlin hace loadLibrary("sehcontrol").
+          cp "target/${{ matrix.target }}/release/libsehcontrol.so" "$out/"
+          cp "$bin/sysroot/usr/lib/${{ matrix.ndk_lib }}/libc++_shared.so" "$out/"
+          "$bin/bin/llvm-strip" --strip-unneeded "$out"/*.so
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jni-${{ matrix.abi }}
+          path: jniLibs/${{ matrix.abi }}
+          if-no-files-found: error
+
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+          path: ./
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: jni-arm64-v8a
+          path: flutter/android/app/src/main/jniLibs/arm64-v8a
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: jni-armeabi-v7a
+          path: flutter/android/app/src/main/jniLibs/armeabi-v7a
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Patch Flutter
+        run: |
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      # Sin key.properties, build.gradle firma con la clave de depuracion. El
+      # runner la crea nueva en cada ejecucion: un APK posterior no se instala
+      # encima de este, hay que desinstalar antes.
+      - name: Build APK
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+          sed -i '/^org.gradle.java.home=/d' flutter/android/gradle.properties
+          cd flutter
+          flutter build apk --release --target-platform android-arm64,android-arm
+
+      - name: Verify APK
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          apk="sehcontrol-$version-universal.apk"
+          mv flutter/build/app/outputs/flutter-apk/app-release.apk "$apk"
+          unzip -l "$apk" > contents.txt
+          for abi in arm64-v8a armeabi-v7a; do
+            for lib in libapp libflutter libsehcontrol libc++_shared; do
+              grep -F "lib/$abi/$lib.so" contents.txt
+            done
+          done
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package|sdkVersion|targetSdkVersion|native-code)'
+          "$tools/apksigner" verify --verbose "$apk"
+          sha256sum "$apk"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sehcontrol-android-universal
+          path: sehcontrol-*-universal.apk
+          if-no-files-found: error
