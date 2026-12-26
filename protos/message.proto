@@ -402,6 +402,69 @@ message FileRename {
   string new_name = 3;
 }
 
+// Photo gallery of a mobile peer (Sehcontrol extension, not in upstream).
+// Field numbers start at 50 where these are plugged into upstream messages, so
+// that fields added upstream do not collide with them.
+message GalleryListAlbums {}
+
+message GalleryListItems {
+  string album_id = 1;
+  uint32 offset = 2;
+  uint32 limit = 3;
+}
+
+message GalleryGetThumbnail {
+  int64 media_id = 1;
+  bool is_video = 2;
+  uint32 size = 3; // longest side, in pixels
+}
+
+message GalleryRequest {
+  int32 id = 1; // echoed in the response
+  oneof union {
+    GalleryListAlbums albums = 2;
+    GalleryListItems items = 3;
+    GalleryGetThumbnail thumbnail = 4;
+  }
+}
+
+message GalleryAlbum {
+  string id = 1;
+  string name = 2;
+  uint32 count = 3;
+  int64 cover_id = 4;
+  bool cover_is_video = 5;
+}
+
+message GalleryAlbums { repeated GalleryAlbum albums = 1; }
+
+message GalleryItem {
+  int64 id = 1;
+  string path = 2;
+  uint64 size = 3;
+  uint64 modified_time = 4; // seconds
+  int64 taken_time = 5;     // milliseconds
+  bool is_video = 6;
+  uint64 duration = 7; // milliseconds
+  bool is_favorite = 8;
+}
+
+message GalleryItems {
+  repeated GalleryItem items = 1;
+  uint32 offset = 2;
+  uint32 total = 3;
+}
+
+message GalleryResponse {
+  int32 id = 1;
+  string error = 2;
+  oneof union {
+    GalleryAlbums albums = 3;
+    GalleryItems items = 4;
+    bytes thumbnail = 5; // jpeg
+  }
+}
+
 message FileAction {
   oneof union {
     ReadDir read_dir = 1;
@@ -415,6 +478,7 @@ message FileAction {
     FileTransferSendConfirmRequest send_confirm = 9;
     FileRename rename = 10;
     ReadEmptyDirs read_empty_dirs = 11;
+    GalleryRequest gallery = 50;
   }
 }
 
@@ -428,6 +492,7 @@ message FileResponse {
     FileTransferDone done = 4;
     FileTransferDigest digest = 5;
     ReadEmptyDirsResponse empty_dirs = 6;
+    GalleryResponse gallery = 50;
   }
 }
 
