@@ -157,11 +157,15 @@ mod ffmpeg {
             let mut static_libs = vec!["avcodec", "avutil", "avformat"];
             // El overlay-port de ffmpeg de este proyecto compila con
             // --disable-swresample (res/vcpkg/ffmpeg/portfile.cmake), y el codigo
-            // de hwcodec no referencia ningun simbolo swr_*/SwrContext, asi que en
-            // Linux y Android no existe libswresample.a y enlazarla rompe el
-            // build. En el resto de plataformas se mantiene por si su ffmpeg si
-            // la incluye.
-            if target_os != "linux" && target_os != "android" {
+            // de hwcodec no referencia ningun simbolo swr_*/SwrContext. Enlazarla
+            // cuando no existe rompe el build, asi que solo se enlaza si el ffmpeg
+            // instalado la incluye (p. ej. el del PC de desarrollo en Windows).
+            let lib_dir = path.join("lib");
+            if target_os != "linux"
+                && target_os != "android"
+                && (lib_dir.join("swresample.lib").exists()
+                    || lib_dir.join("libswresample.a").exists())
+            {
                 static_libs.push("swresample");
             }
             // Intel Quick Sync (libmfx/QSV) is x86/x64-only; FFmpeg is built without

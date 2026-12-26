@@ -1,0 +1,205 @@
+# Instalador de Windows x64, con las mismas opciones que "build-installer" en
+# Sehcontrol_Entrega4_Dev_CMD.bat. Sale sin firma digital.
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "build/windows-*"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.75"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+
+jobs:
+  # Igual que en android-apk.yml.
+  bridge:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake g++ libclang-dev libgtk-3-dev \
+            llvm-dev nasm ninja-build pkg-config
+
+      - name: Drop settings of the development PC
+        run: sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
+          cache: true
+
+      - name: Generate bridge
+        run: |
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features uuid --locked
+          sed -i 's/extended_text: 14.0.0/extended_text: 13.0.0/' flutter/pubspec.yaml
+          (cd flutter && flutter pub get)
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge
+          if-no-files-found: error
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  # Aparte del instalador para que avance a la vez que "bridge" y quede en cache
+  # aunque despues falle otra cosa: es lo que mas tarda.
+  vcpkg:
+    runs-on: windows-2022
+    env:
+      VCPKG_ROOT: C:/vcpkg-ci
+      VCPKG_DEFAULT_BINARY_CACHE: C:/vcpkg-cache
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        id: cache
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-windows-x64-${{ hashFiles('vcpkg.json', 'res/vcpkg/**') }}
+
+      - name: Build C/C++ dependencies
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT_ID"
+          "$VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+          if ! "$VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static \
+              --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name '*.log' -size +0 -mmin -5 -exec tail -n 60 {} +
+            exit 1
+          fi
+          for lib in aom vpx yuv opus avcodec libmfx; do
+            ls "$VCPKG_ROOT/installed/x64-windows-static/lib" | grep -i "$lib"
+          done
+
+      - uses: actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vcpkg-installed
+          path: C:/vcpkg-ci/installed/x64-windows-static
+          if-no-files-found: error
+          retention-days: 3
+
+  installer:
+    needs: [bridge, vcpkg]
+    runs-on: windows-2022
+    env:
+      VCPKG_ROOT: C:/vcpkg-ci
+      # build.py escribe acentos.
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+          path: ./
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: vcpkg-installed
+          path: C:/vcpkg-ci/installed/x64-windows-static
+
+      # Fija con force=true las carpetas de LLVM y vcpkg del PC de desarrollo.
+      - name: Drop settings of the development PC
+        shell: bash
+        run: |
+          sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+          cat .cargo/config.toml
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      # El motor modificado de RustDesk, como en flutter-build.yml.
+      - name: Patch Flutter
+        shell: bash
+        run: |
+          flutter precache --windows
+          root="$(dirname "$(dirname "$(which flutter)")")"
+          curl -fsSL -o engine.zip https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip
+          unzip -q -o engine.zip -d engine-release
+          cp -rf engine-release/* "$root/bin/cache/artifacts/engine/windows-x64-release/"
+          rm -rf engine.zip engine-release
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$root"
+          cd "$root"
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: sehcontrol-windows-installer
+          cache-on-failure: true
+
+      - name: Build installer
+        run: python .\build.py --portable --flutter --hwcodec --vram --screencam
+
+      - name: Verify installer
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')"
+          release=flutter/build/windows/x64/runner/Release
+          for f in sehcontrol.exe sehcontrol.dll flutter_windows.dll data/app.so \
+              dylib_virtual_display.dll WindowInjection.dll; do
+            ls -l "$release/$f"
+          done
+          grep -c wire_session_gallery_albums "$release/sehcontrol.dll"
+          ls -l "sehcontrol-$version-install.exe"
+          sha256sum "sehcontrol-$version-install.exe"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sehcontrol-windows-installer
+          path: sehcontrol-*-install.exe
+          if-no-files-found: error
