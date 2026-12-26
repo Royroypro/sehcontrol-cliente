@@ -151,20 +151,27 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
-      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+      # Sin subosito/flutter-action: necesita "unzip", que el runner no trae. El
+      # tar de Windows (no el de Git Bash) si abre archivos zip.
+      - name: Install Flutter
+        shell: bash
+        run: |
+          curl -fsSL -o /c/flutter.zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${FLUTTER_VERSION}-stable.zip"
+          /c/Windows/System32/tar.exe -xf 'C:\flutter.zip' -C 'C:\'
+          rm /c/flutter.zip
+          test -f /c/flutter/bin/flutter.bat
+          echo 'C:\flutter\bin' >> "$GITHUB_PATH"
 
       # El motor modificado de RustDesk, como en flutter-build.yml.
       - name: Patch Flutter
         shell: bash
         run: |
           flutter precache --windows
-          root="$(dirname "$(dirname "$(which flutter)")")"
+          root=/c/flutter
           curl -fsSL -o engine.zip https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip
-          unzip -q -o engine.zip -d engine-release
+          mkdir engine-release
+          /c/Windows/System32/tar.exe -xf engine.zip -C engine-release
+          test -f engine-release/flutter_windows.dll
           cp -rf engine-release/* "$root/bin/cache/artifacts/engine/windows-x64-release/"
           rm -rf engine.zip engine-release
           cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$root"
