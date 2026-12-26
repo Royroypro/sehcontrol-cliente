@@ -47,6 +47,18 @@ pub trait FileManager: Interface {
         self.send(Data::Message(msg_out));
     }
 
+    fn request_gallery(&self, id: i32, request: gallery_request::Union) {
+        let mut msg_out = Message::new();
+        let mut file_action = FileAction::new();
+        file_action.set_gallery(GalleryRequest {
+            id,
+            union: Some(request),
+            ..Default::default()
+        });
+        msg_out.set_file_action(file_action);
+        self.send(Data::Message(msg_out));
+    }
+
     fn read_remote_dir(&self, path: String, include_hidden: bool) {
         let mut msg_out = Message::new();
         let mut file_action = FileAction::new();

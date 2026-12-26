@@ -110,6 +110,19 @@ class MainService : Service() {
         }
     }
 
+    private val gallery by lazy { GalleryProvider(applicationContext) }
+
+    @Keep
+    fun rustGalleryAlbums(): String = gallery.albums()
+
+    @Keep
+    fun rustGalleryItems(albumId: String, offset: Int, limit: Int): String =
+        gallery.items(albumId, offset, limit)
+
+    @Keep
+    fun rustGalleryThumbnail(id: Long, isVideo: Boolean, size: Int): ByteArray =
+        gallery.thumbnail(id, isVideo, size)
+
     @Keep
     fun rustSetByName(name: String, arg1: String, arg2: String) {
         when (name) {

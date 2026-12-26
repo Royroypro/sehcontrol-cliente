@@ -861,5 +861,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Duration", "Duración"),
         ("free", "libre"),
         ("used", "usado"),
+        ("Files", "Archivos"),
+        ("Gallery", "Galería"),
+        ("Photos", "Fotos"),
+        ("All photos", "Todas las fotos"),
+        ("Albums", "Álbumes"),
+        ("No photos", "No hay fotos"),
+        ("Copy to PC", "Copiar al PC"),
+        ("gallery_no_permission_tip", "El teléfono no ha dado permiso para ver sus archivos. Actívalo en la app del teléfono."),
+        ("gallery_error_tip", "No se pudo leer la galería del teléfono"),
     ].iter().cloned().collect();
 }

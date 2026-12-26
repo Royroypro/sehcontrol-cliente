@@ -839,6 +839,57 @@ pub fn session_read_remote_empty_dirs_recursive_sync(
     }
 }
 
+/// Ask the peer for the albums of its photo gallery. The answer of this and the
+/// two functions below arrives as a "gallery" event with the same `req_id`.
+pub fn session_gallery_albums(session_id: SessionID, req_id: i32) {
+    use hbb_common::message_proto::*;
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.request_gallery(req_id, gallery_request::Union::Albums(Default::default()));
+    }
+}
+
+pub fn session_gallery_items(
+    session_id: SessionID,
+    req_id: i32,
+    album_id: String,
+    offset: u32,
+    limit: u32,
+) {
+    use hbb_common::message_proto::*;
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.request_gallery(
+            req_id,
+            gallery_request::Union::Items(GalleryListItems {
+                album_id,
+                offset,
+                limit,
+                ..Default::default()
+            }),
+        );
+    }
+}
+
+pub fn session_gallery_thumbnail(
+    session_id: SessionID,
+    req_id: i32,
+    media_id: i64,
+    is_video: bool,
+    size: u32,
+) {
+    use hbb_common::message_proto::*;
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.request_gallery(
+            req_id,
+            gallery_request::Union::Thumbnail(GalleryGetThumbnail {
+                media_id,
+                is_video,
+                size,
+                ..Default::default()
+            }),
+        );
+    }
+}
+
 pub fn session_get_platform(session_id: SessionID, is_remote: bool) -> String {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         return session.get_platform(is_remote);

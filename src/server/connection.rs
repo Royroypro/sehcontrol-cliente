@@ -1889,6 +1889,7 @@ impl Connection {
         {
             pi.hostname = DEVICE_NAME.lock().unwrap().clone();
             pi.platform = "Android".into();
+            pi.platform_additions = json!({ "support_gallery": true }).to_string();
         }
         #[cfg(all(target_os = "macos", not(feature = "unix-file-copy-paste")))]
         let mut platform_additions = serde_json::Map::new();
@@ -3519,8 +3520,22 @@ impl Connection {
                                     .await;
                                 return true;
                             }
+                            // Thumbnails are file contents too, so they must not leave either.
+                            if let Some(file_action::Union::Gallery(req)) = &fa.union {
+                                self.send(super::gallery::new_error(
+                                    req.id,
+                                    "one-way-file-transfer-tip",
+                                ))
+                                .await;
+                                return true;
+                            }
                         }
                         match fa.union {
+                            Some(file_action::Union::Gallery(req)) => {
+                                if let Some(tx) = self.inner.tx.clone() {
+                                    super::gallery::handle_request(req, tx);
+                                }
+                            }
                             Some(file_action::Union::ReadEmptyDirs(rd)) => {
                                 self.read_empty_dirs(&rd.path, rd.include_hidden);
                             }

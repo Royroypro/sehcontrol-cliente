@@ -11,6 +11,7 @@ import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/web_unique.dart';
 
 import '../consts.dart';
+import 'gallery_model.dart';
 import 'model.dart';
 import 'platform_model.dart';
 
@@ -63,6 +64,9 @@ class FileModel {
   late final FileController localController;
   late final FileController remoteController;
 
+  /// Only answers if [PeerInfo.isSupportGallery].
+  late final gallery = GalleryModel(getSessionID);
+
   late final GetSessionID getSessionID;
   late final GetDialogManager getDialogManager;
   SessionID get sessionId => getSessionID();
@@ -105,6 +109,7 @@ class FileModel {
     parent.target?.dialogManager.dismissAll();
     await localController.close();
     await remoteController.close();
+    gallery.dispose();
   }
 
   Future<void> refreshAll() async {

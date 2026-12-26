@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
+import 'package:flutter_hbb/desktop/widgets/gallery_view.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -206,8 +207,17 @@ class _FileManagerPageState extends State<FileManagerPage>
                               model.localController, _ffi, _mouseFocusScope))),
                     Flexible(
                         flex: 3,
-                        child: dropArea(FileManagerView(
-                            model.remoteController, _ffi, _mouseFocusScope))),
+                        child: RemoteFilesOrGallery(
+                          isGallerySupported: () =>
+                              _ffi.ffiModel.pi.isSet.value &&
+                              !isWeb &&
+                              _ffi.ffiModel.pi.isSupportGallery,
+                          model: model,
+                          files: (active) => dropArea(
+                              FileManagerView(model.remoteController, _ffi,
+                                  _mouseFocusScope),
+                              enable: active),
+                        )),
                     Flexible(flex: 2, child: _buildSidePanel())
                   ],
                 ),
@@ -309,8 +319,9 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
-  Widget dropArea(FileManagerView fileView) {
+  Widget dropArea(FileManagerView fileView, {bool enable = true}) {
     return DropTarget(
+        enable: enable,
         onDragDone: (detail) =>
             handleDragDone(detail, fileView.controller.isLocal),
         onDragEntered: (enter) {

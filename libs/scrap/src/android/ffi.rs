@@ -1,3 +1,4 @@
+use jni::objects::JByteArray;
 use jni::objects::JByteBuffer;
 use jni::objects::JString;
 use jni::objects::JValue;
@@ -438,6 +439,94 @@ pub fn call_main_service_set_by_name(
     } else {
         return Err(JniError::ThrowFailed(-1));
     }
+}
+
+/// Runs `f` with the MainService object. Gallery calls can take seconds, so unlike
+/// the calls above no lock is held meanwhile.
+fn with_main_service<R>(
+    f: impl FnOnce(&mut JNIEnv, &GlobalRef) -> JniResult<R>,
+) -> JniResult<R> {
+    let jvm = {
+        let lock = JVM.read().unwrap();
+        let jvm = lock.as_ref().ok_or(JniError::ThrowFailed(-1))?;
+        // SAFETY: the pointer comes from a live JavaVM, which is never destroyed on Android.
+        unsafe { JavaVM::from_raw(jvm.get_java_vm_pointer())? }
+    };
+    let ctx = MAIN_SERVICE_CTX
+        .read()
+        .unwrap()
+        .clone()
+        .ok_or(JniError::ThrowFailed(-1))?;
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    let res = env.with_local_frame(10, |env| f(env, &ctx));
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        // A pending exception would abort the process on the next JNI call.
+        env.exception_describe().ok();
+        env.exception_clear().ok();
+    }
+    res
+}
+
+fn gallery_json(
+    env: &mut JNIEnv,
+    ctx: &GlobalRef,
+    method: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JniResult<String> {
+    let res = JString::from(env.call_method(ctx, method, sig, args)?.l()?);
+    let res = env.get_string(&res)?;
+    Ok(res.to_string_lossy().to_string())
+}
+
+pub fn call_main_service_gallery_albums() -> JniResult<String> {
+    with_main_service(|env, ctx| {
+        gallery_json(env, ctx, "rustGalleryAlbums", "()Ljava/lang/String;", &[])
+    })
+}
+
+pub fn call_main_service_gallery_items(
+    album_id: &str,
+    offset: i32,
+    limit: i32,
+) -> JniResult<String> {
+    with_main_service(|env, ctx| {
+        let album_id = JObject::from(env.new_string(album_id)?);
+        gallery_json(
+            env,
+            ctx,
+            "rustGalleryItems",
+            "(Ljava/lang/String;II)Ljava/lang/String;",
+            &[
+                JValue::Object(&album_id),
+                JValue::Int(offset),
+                JValue::Int(limit),
+            ],
+        )
+    })
+}
+
+/// Returns the thumbnail as jpeg, or an empty vector if it can't be created.
+pub fn call_main_service_gallery_thumbnail(
+    media_id: i64,
+    is_video: bool,
+    size: i32,
+) -> JniResult<Vec<u8>> {
+    with_main_service(|env, ctx| {
+        let res = env
+            .call_method(
+                ctx,
+                "rustGalleryThumbnail",
+                "(JZI)[B",
+                &[
+                    JValue::Long(media_id),
+                    JValue::Bool(jboolean::from(is_video)),
+                    JValue::Int(size),
+                ],
+            )?
+            .l()?;
+        env.convert_byte_array(JByteArray::from(res))
+    })
 }
 
 // Difference between MainService, MainActivity, JNI_OnLoad:

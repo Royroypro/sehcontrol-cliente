@@ -828,6 +828,14 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn handle_gallery_response(&self, res: GalleryResponse) {
+        self.push_event(
+            "gallery",
+            &[("value", &crate::common::make_gallery_response_to_json(&res))],
+            &[],
+        );
+    }
+
     // unused in flutter
     fn update_transfer_list(&self) {}
 

@@ -1525,6 +1525,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         Some(file_response::Union::EmptyDirs(res)) => {
                             self.handler.update_empty_dirs(res);
                         }
+                        Some(file_response::Union::Gallery(res)) => {
+                            self.handler.handle_gallery_response(res);
+                        }
                         Some(file_response::Union::Dir(fd)) => {
                             #[cfg(windows)]
                             let entries = fd.entries.to_vec();

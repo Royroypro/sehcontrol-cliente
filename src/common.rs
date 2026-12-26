@@ -1952,6 +1952,56 @@ pub fn make_empty_dirs_response_to_json(res: &ReadEmptyDirsResponse) -> String {
     serde_json::to_string(&map).unwrap_or("".into())
 }
 
+pub fn make_gallery_response_to_json(res: &GalleryResponse) -> String {
+    let mut map: Map<String, Value> = serde_json::Map::new();
+    map.insert("id".into(), json!(res.id));
+    map.insert("error".into(), json!(res.error));
+    match &res.union {
+        Some(gallery_response::Union::Albums(a)) => {
+            let albums: Vec<Value> = a
+                .albums
+                .iter()
+                .map(|a| {
+                    json!({
+                        "id": a.id,
+                        "name": a.name,
+                        "count": a.count,
+                        "cover_id": a.cover_id,
+                        "cover_is_video": a.cover_is_video,
+                    })
+                })
+                .collect();
+            map.insert("albums".into(), albums.into());
+        }
+        Some(gallery_response::Union::Items(l)) => {
+            let items: Vec<Value> = l
+                .items
+                .iter()
+                .map(|i| {
+                    json!({
+                        "id": i.id,
+                        "path": i.path,
+                        "size": i.size,
+                        "modified_time": i.modified_time,
+                        "taken_time": i.taken_time,
+                        "is_video": i.is_video,
+                        "duration": i.duration,
+                        "is_favorite": i.is_favorite,
+                    })
+                })
+                .collect();
+            map.insert("items".into(), items.into());
+            map.insert("offset".into(), json!(l.offset));
+            map.insert("total".into(), json!(l.total));
+        }
+        Some(gallery_response::Union::Thumbnail(data)) => {
+            map.insert("thumbnail".into(), json!(encode64(data)));
+        }
+        _ => {}
+    }
+    serde_json::to_string(&map).unwrap_or("".into())
+}
+
 /// The function to handle the url scheme sent by the system.
 ///
 /// 1. Try to send the url scheme from ipc.

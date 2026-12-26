@@ -1862,6 +1862,31 @@ class SehcontrolImpl {
     throw UnimplementedError("sessionReadRemoteEmptyDirsRecursiveSync");
   }
 
+  Future<void> sessionGalleryAlbums(
+      {required UuidValue sessionId, required int reqId, dynamic hint}) {
+    throw UnimplementedError("sessionGalleryAlbums");
+  }
+
+  Future<void> sessionGalleryItems(
+      {required UuidValue sessionId,
+      required int reqId,
+      required String albumId,
+      required int offset,
+      required int limit,
+      dynamic hint}) {
+    throw UnimplementedError("sessionGalleryItems");
+  }
+
+  Future<void> sessionGalleryThumbnail(
+      {required UuidValue sessionId,
+      required int reqId,
+      required int mediaId,
+      required bool isVideo,
+      required int size,
+      dynamic hint}) {
+    throw UnimplementedError("sessionGalleryThumbnail");
+  }
+
   Future<void> sessionRenameFile(
       {required UuidValue sessionId,
       required int actId,
