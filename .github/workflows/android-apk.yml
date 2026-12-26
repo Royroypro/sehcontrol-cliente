@@ -119,7 +119,8 @@ jobs:
         with:
           ndk-version: ${{ env.NDK_VERSION }}
 
-      - uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+      - uses: actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        id: vcpkg-cache
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-android-${{ matrix.triplet }}-${{ env.NDK_VERSION }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**') }}
@@ -140,6 +141,13 @@ jobs:
           fi
           test -f "$VCPKG_ROOT/installed/${{ matrix.triplet }}/lib/libsodium.a"
 
+      # Se guarda aqui para no recompilarlas si falla un paso posterior.
+      - uses: actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: bridge
@@ -154,6 +162,7 @@ jobs:
         with:
           prefix-key: sehcontrol-android-apk
           key: ${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Build Rust library
         env:

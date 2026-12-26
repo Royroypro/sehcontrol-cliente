@@ -158,9 +158,10 @@ mod ffmpeg {
             // El overlay-port de ffmpeg de este proyecto compila con
             // --disable-swresample (res/vcpkg/ffmpeg/portfile.cmake), y el codigo
             // de hwcodec no referencia ningun simbolo swr_*/SwrContext, asi que en
-            // Linux no existe libswresample.a y enlazarla rompe el build. En el
-            // resto de plataformas se mantiene por si su ffmpeg si la incluye.
-            if target_os != "linux" {
+            // Linux y Android no existe libswresample.a y enlazarla rompe el
+            // build. En el resto de plataformas se mantiene por si su ffmpeg si
+            // la incluye.
+            if target_os != "linux" && target_os != "android" {
                 static_libs.push("swresample");
             }
             // Intel Quick Sync (libmfx/QSV) is x86/x64-only; FFmpeg is built without
