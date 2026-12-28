@@ -221,7 +221,9 @@ jobs:
       - name: Patch Flutter
         run: |
           cd "$(dirname "$(dirname "$(which flutter)")")"
-          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          patch="$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          # The cache of a previous run already carries the patch.
+          git apply --reverse --check "$patch" 2>/dev/null || git apply "$patch"
 
       # Sin key.properties, build.gradle firma con la clave de depuracion. El
       # runner la crea nueva en cada ejecucion: un APK posterior no se instala
