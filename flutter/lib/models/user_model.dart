@@ -979,24 +979,20 @@ class UserModel {
     }).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }
-    await _followScreenCamOrder();
+    await _prepareScreenCam();
   }
 
-  static final _screenCamOrder = ScreenCamOrderTracker();
-
-  /// On a phone nothing runs until its service does, so an order from the panel
-  /// has to start it. On a PC the service is always there.
-  static Future<void> _followScreenCamOrder() async {
-    if (!isAndroid) return;
-    final change = _screenCamOrder.update(
-      licensed: bind.mainGetLocalOption(key: 'screencam-licensed'),
-      desiredState: bind.mainGetLocalOption(key: 'screencam-desired-state'),
-    );
-    if (change == null) return;
+  /// Android's own service listens to the panel and obeys it. The app only has
+  /// to ask, once and while someone is looking, for the permissions it needs.
+  static Future<void> _prepareScreenCam() async {
+    if (!isAndroid ||
+        bind.mainGetLocalOption(key: 'screencam-licensed') != 'Y') {
+      return;
+    }
     try {
-      await gFFI.invokeMethod('screencam_ordered', change);
+      await gFFI.invokeMethod('screencam_prepare');
     } catch (e) {
-      debugPrint('Failed to follow the ScreenCam order: $e');
+      debugPrint('Failed to prepare ScreenCam: $e');
     }
   }
 
@@ -1010,7 +1006,7 @@ class UserModel {
     for (final entry in screenCamHistoricalPolicyValues(screenCam).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }
-    await _followScreenCamOrder();
+    await _prepareScreenCam();
   }
 
   static Future<bool> _persistScreenCamDisplayPolicy(Map screenCam) async {

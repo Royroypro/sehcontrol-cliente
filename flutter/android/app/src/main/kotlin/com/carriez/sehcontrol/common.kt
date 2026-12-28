@@ -29,10 +29,11 @@ import java.util.*
 
 // intent action, extra
 const val ACT_REQUEST_MEDIA_PROJECTION = "REQUEST_MEDIA_PROJECTION"
-const val ACT_START_SCREENCAM_SERVICE = "START_SCREENCAM_SERVICE"
 const val ACT_INIT_MEDIA_PROJECTION_AND_SERVICE = "INIT_MEDIA_PROJECTION_AND_SERVICE"
 const val ACT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 const val EXT_INIT_FROM_BOOT = "EXT_INIT_FROM_BOOT"
+// The permission is for ScreenCam and not for remote control.
+const val EXT_FOR_SCREENCAM = "EXT_FOR_SCREENCAM"
 const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 
@@ -60,8 +61,8 @@ const val KEY_ANDROID_ID = "KEY_ANDROID_ID"
 
 const val KEY_SHARED_PREFERENCES = "KEY_SHARED_PREFERENCES"
 const val KEY_START_ON_BOOT_OPT = "KEY_START_ON_BOOT_OPT"
-// The panel ordered this phone to run ScreenCam.
-const val KEY_SCREENCAM_ORDERED = "KEY_SCREENCAM_ORDERED"
+// The permissions ScreenCam needs were already asked for.
+const val KEY_SCREENCAM_PREPARED = "KEY_SCREENCAM_PREPARED"
 const val KEY_APP_DIR_CONFIG_PATH = "KEY_APP_DIR_CONFIG_PATH"
 
 @SuppressLint("ConstantLocale")

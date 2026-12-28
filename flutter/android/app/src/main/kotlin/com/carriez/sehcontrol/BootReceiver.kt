@@ -11,6 +11,8 @@ import android.widget.Toast
 import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 
+// Some manufacturers send this instead, after a fast start.
+const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
 const val DEBUG_BOOT_COMPLETED = "com.carriez.sehcontrol.DEBUG_BOOT_COMPLETED"
 
 class BootReceiver : BroadcastReceiver() {
@@ -19,22 +21,24 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Log.d(logTag, "onReceive ${intent.action}")
 
-        if (Intent.ACTION_MY_PACKAGE_REPLACED == intent.action) {
-            startScreenCamIfOrdered(context)
-            return
+        val booted = intent.action == Intent.ACTION_BOOT_COMPLETED ||
+                intent.action == DEBUG_BOOT_COMPLETED
+        if (booted || intent.action == ACTION_QUICKBOOT_POWERON ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // Only listens to the panel. Independent of the option below, which
+            // is about sharing the screen.
+            ScreenCamService.listen(context)
         }
-        if (Intent.ACTION_BOOT_COMPLETED == intent.action || DEBUG_BOOT_COMPLETED == intent.action) {
+        if (booted) {
             // check SharedPreferences config
             val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, FlutterActivity.MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_START_ON_BOOT_OPT, false)) {
                 Log.d(logTag, "KEY_START_ON_BOOT_OPT is false")
-                startScreenCamIfOrdered(context)
                 return
             }
             // check pre-permission
             if (!XXPermissions.isGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, SYSTEM_ALERT_WINDOW)){
                 Log.d(logTag, "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS or SYSTEM_ALERT_WINDOW is not granted")
-                startScreenCamIfOrdered(context)
                 return
             }
 
@@ -49,10 +53,5 @@ class BootReceiver : BroadcastReceiver() {
                 context.startService(it)
             }
         }
-    }
-
-    private fun startScreenCamIfOrdered(context: Context) {
-        val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, FlutterActivity.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_SCREENCAM_ORDERED, false)) startScreenCamService(context)
     }
 }

@@ -569,12 +569,6 @@ pub fn check_zombie() {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tokio::main]
 pub async fn start_server(_is_server: bool) {
-    #[cfg(all(target_os = "android", feature = "screencam"))]
-    {
-        // Android calls this again whenever it recreates the service.
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| screen_cam::start(screen_cam::ScreenCamConfig::load()));
-    }
     crate::RendezvousMediator::start_all().await;
 }
 

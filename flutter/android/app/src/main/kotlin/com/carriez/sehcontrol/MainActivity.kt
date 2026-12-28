@@ -241,19 +241,18 @@ class MainActivity : FlutterActivity() {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)
                 }
-                "screencam_ordered" -> {
-                    val ordered = call.arguments == true
-                    getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                        .edit().putBoolean(KEY_SCREENCAM_ORDERED, ordered).apply()
-                    if (ordered) {
-                        startScreenCamService(this)
-                        // Lets the app stop the service, as when it starts it.
-                        if (mainService == null) {
-                            Intent(activity, MainService::class.java).also {
-                                bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-                            }
+                // Whoever holds the phone, from the settings.
+                "screencam_authorize" -> {
+                    startActivity(
+                        Intent(this, PermissionRequestTransparentActivity::class.java).apply {
+                            action = ACT_REQUEST_MEDIA_PROJECTION
+                            putExtra(EXT_FOR_SCREENCAM, true)
                         }
-                    }
+                    )
+                    result.success(true)
+                }
+                "screencam_prepare" -> {
+                    prepareScreenCam(this)
                     result.success(true)
                 }
                 GET_START_ON_BOOT_OPT -> {
@@ -277,6 +276,8 @@ class MainActivity : FlutterActivity() {
                         val edit = prefs.edit()
                         edit.putString(KEY_APP_DIR_CONFIG_PATH, call.arguments as String)
                         edit.apply()
+                        // Needs that path, so this is as early as it can start.
+                        ScreenCamService.listen(this)
                         result.success(true)
                     } else {
                         result.success(false)

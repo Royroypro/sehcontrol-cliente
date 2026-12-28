@@ -7,17 +7,26 @@ pantalla de los teléfonos del negocio (solo pantalla, misma red WiFi).
 
 - Etapa 1 hecha: un POCO con Android 17 transmite a 1920x1080 y se ve en VLC,
   con usuario y contraseña obligatorios.
-- El panel apaga y enciende ScreenCam mientras el servicio está iniciado.
-- Programado, **sin probar en un teléfono**: arranque del servicio al encender
-  el teléfono y con la orden del panel, mostrando la ventana de permiso.
+- El panel apaga y enciende ScreenCam con la app cerrada, sin iniciar el
+  servicio de compartir pantalla. Programado, **sin probar en un teléfono**.
 - Programado, **sin probar en un teléfono**: la sección ScreenCam en los
   ajustes de la app, y la IP actualizada cada 5 segundos aunque no transmita.
 - Sin probar: el DVR real.
 
 ## Decisiones
 
+- `ScreenCamService` es independiente de `MainService` (compartir pantalla):
+  ninguno inicia, detiene ni muestra al otro. Arranca al abrir la app, al
+  encender el teléfono y al actualizar; solo escucha al panel hasta la primera
+  orden, y hasta entonces no abre ningún puerto.
+- Android no ejecuta nada de una app recién instalada: hay que abrirla una vez
+  e iniciar sesión.
+- Android admite una sola captura a la vez. Por eso los dos servicios comparten
+  la de `ScreenCapture.kt` cuando coinciden.
 - Sin preparación por USB: Android pide el permiso de captura tras cada
-  reinicio o parada del servicio, y alguien toca "Aceptar".
+  reinicio, y alguien toca "Aceptar". Después el panel puede apagar y encender
+  sin volver a preguntar, mientras Android no retire el permiso. Android 15 y
+  posteriores pueden retirarlo al bloquear la pantalla.
 - El aviso de que la pantalla se transmite siempre queda visible.
 - Sin credenciales el teléfono no transmite: "Quitar auth" lo detiene.
 - Puertos 8554 (RTSP) y 8000 (ONVIF); Android no permite los menores de 1024.
@@ -28,8 +37,10 @@ pantalla de los teléfonos del negocio (solo pantalla, misma red WiFi).
 ## Siguiente
 
 1. Instalar el APK de la última compilación y probar, en este orden:
-   encender desde el panel sin iniciar el servicio a mano; apagar y encender;
-   rechazar el permiso; reiniciar el teléfono.
+   abrir la app, iniciar sesión, cerrarla y encender desde el panel; comprobar
+   que "Iniciar servicio" sigue apagado; apagar y encender; rechazar el
+   permiso; bloquear la pantalla; reiniciar el teléfono; iniciar y detener
+   compartir pantalla mientras ScreenCam transmite.
 2. En VLC: girar el teléfono, 10 minutos con la pantalla quieta, y entrar y
    salir por control remoto mientras transmite.
 3. DVR real: añadirlo por ONVIF y a mano, y grabar 8 horas.

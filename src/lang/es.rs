@@ -871,6 +871,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("gallery_no_permission_tip", "El teléfono no ha dado permiso para ver sus archivos. Actívalo en la app del teléfono."),
         ("gallery_error_tip", "No se pudo leer la galería del teléfono"),
         ("screencam_authorize_tip", "Toca aquí para autorizar la grabación de la pantalla"),
+        ("screencam_listening_tip", "Esperando órdenes del panel"),
+        ("screencam_prepare_tip", "El panel de tu cuenta puede grabar esta pantalla con ScreenCam. Permite las notificaciones, mostrar sobre otras apps y funcionar en segundo plano para que también lo haga con la app cerrada. Android te pedirá autorización antes de grabar."),
         ("screencam_recording_tip", "ScreenCam está transmitiendo esta pantalla al grabador"),
         ("screencam_no_local_network_tip", "Conecta el teléfono a la red WiFi del grabador"),
         ("screencam_missing_credentials_tip", "No transmite: genera sus credenciales en el panel web"),

@@ -1095,6 +1095,17 @@ const MAX_CONSECUTIVE_REBUILDS: u32 = 5;
 /// hammering retries).
 pub fn start(cfg: ScreenCamConfig) {
     std::thread::spawn(move || {
+        #[cfg(target_os = "android")]
+        let cfg = {
+            // Here the order comes first: the panel link is what brings it.
+            panel_link::start();
+            phone::keep_address_current(cfg.rtsp_port);
+            phone::wait_for_order();
+            // The panel may have chosen the ports in the meantime.
+            let cfg = ScreenCamConfig::load();
+            set_rtsp_port(cfg.rtsp_port);
+            cfg
+        };
         // The RTSP listener is started exactly once and lives for as long as
         // the process does. It has no shutdown path (see rtsp::start_listener),
         // so it must NOT be part of what the watchdog below retries — binding
@@ -1113,8 +1124,6 @@ pub fn start(cfg: ScreenCamConfig) {
             *LIVE_STATE.lock().unwrap() = None;
             return;
         }
-        #[cfg(target_os = "android")]
-        phone::keep_address_current(cfg.rtsp_port);
         // Best-effort: WS-Discovery needs UDP 3702, which some other ONVIF
         // responder or app on the host may already hold — that must not take
         // ScreenCam's actual video down with it, so a failure here only logs
@@ -1131,7 +1140,7 @@ pub fn start(cfg: ScreenCamConfig) {
         // same reason capture is here at all: it must not depend on the UI
         // being open. It owns its own thread and reconnects on its own, so a
         // panel that is unreachable never holds up the capture watchdog below.
-        #[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
+        #[cfg(all(windows, feature = "screencam"))]
         panel_link::start();
 
         const MIN_BACKOFF: Duration = Duration::from_secs(2);

@@ -21,26 +21,13 @@ import java.net.NetworkInterface
 // Client notifications start at NOTIFY_ID_OFFSET (100).
 const val SCREENCAM_PERMISSION_NOTIFY_ID = 90
 
-/** Keeps the service ready for orders from the panel. Captures nothing by itself. */
-fun startScreenCamService(context: Context) {
-    val intent = Intent(context, MainService::class.java).apply {
-        action = ACT_START_SCREENCAM_SERVICE
-    }
-    try {
-        ContextCompat.startForegroundService(context, intent)
-    } catch (e: Exception) {
-        Log.w("ScreenCam", "could not start the service: $e")
-    }
-}
-
 /**
  * What ScreenCam (the phone's screen as an IP camera) needs from Android,
- * besides the capture itself, which MainService shares with remote control.
+ * besides the capture itself, which is in ScreenCapture.
  */
 class ScreenCam(private val context: Context) {
     private val logTag = "ScreenCam"
     private var permissionRequested = false
-    private var requests = 0
 
     private val cpuLock: PowerManager.WakeLock by lazy {
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -85,7 +72,6 @@ class ScreenCam(private val context: Context) {
     /** A new order from the panel may ask again, even if the last was declined. */
     fun forgetRequest() {
         permissionRequested = false
-        requests = 0
         PermissionRequestTransparentActivity.declined = false
     }
 
@@ -97,13 +83,10 @@ class ScreenCam(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun askForPermission(channel: String) {
         if (permissionRequested || PermissionRequestTransparentActivity.showing) return
-        // Repeated every couple of seconds. Skip the first one: whoever started
-        // the service from the app is about to see that same dialog.
-        requests += 1
-        if (requests < 2) return
         permissionRequested = true
         val intent = Intent(context, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
+            putExtra(EXT_FOR_SCREENCAM, true)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

@@ -49,7 +49,11 @@ const CONNECT_TIMEOUT_MS: u64 = 20_000;
 /// How often the publisher's state is re-read. Fast enough that the panel's
 /// status feels immediate, slow enough to be invisible: the answer comes from
 /// a mutex read in this same process, with no IPC in between.
+#[cfg(not(target_os = "android"))]
 const LIFECYCLE_POLL: Duration = Duration::from_millis(400);
+/// Previews are not offered on a phone, and waking up for them costs battery.
+#[cfg(target_os = "android")]
+const LIFECYCLE_POLL: Duration = Duration::from_secs(60);
 
 /// A frame larger than this cannot be anything this client understands, and
 /// decoding it would only hand a stranger a large allocation.
@@ -79,7 +83,12 @@ pub(crate) fn start() {
                 log::error!("[screencam] panel link: no runtime, previews will need the window");
                 return;
             };
+            #[cfg(not(target_os = "android"))]
             runtime.block_on(run());
+            #[cfg(target_os = "android")]
+            runtime.block_on(async {
+                tokio::join!(run(), crate::hbbs_http::sync::screen_cam_heartbeat())
+            });
         })
         .map(|_| ())
         .unwrap_or_else(|e| {

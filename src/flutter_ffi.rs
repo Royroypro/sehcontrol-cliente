@@ -3668,6 +3668,27 @@ pub mod server_side {
         std::thread::spawn(move || start_server(true));
     }
 
+    /// ScreenCam alone: it listens to the panel, and does not make this phone
+    /// available for remote control as `startServer` does.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_startScreenCam(
+        env: JNIEnv,
+        _class: JClass,
+        app_dir: JString,
+    ) {
+        let mut env = env;
+        if let Ok(app_dir) = env.get_string(&app_dir) {
+            *config::APP_DIR.write().unwrap() = app_dir.into();
+        }
+        #[cfg(all(target_os = "android", feature = "screencam"))]
+        {
+            use crate::server::screen_cam;
+            // Android calls this again whenever it recreates the service.
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| screen_cam::start(screen_cam::ScreenCamConfig::load()));
+        }
+    }
+
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startService(_env: JNIEnv, _class: JClass) {
         log::debug!("startService from jvm");

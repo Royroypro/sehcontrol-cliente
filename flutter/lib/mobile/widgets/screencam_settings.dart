@@ -66,7 +66,7 @@ class _ScreenCamSettingsState extends State<ScreenCamSettings> {
           description: Text(translate('screencam_managed_from_panel_tip')),
           // Asks again even if the last time it was declined.
           onPressed: view.needsPermission
-              ? (_) => gFFI.invokeMethod('screencam_ordered', true)
+              ? (_) => gFFI.invokeMethod('screencam_authorize')
               : null,
         ),
         if (ordered && url == null)

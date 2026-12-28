@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
+    static ref SCREENCAM_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // ScreenCamService, independent of MainService
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
     static ref SCREENCAM_TAP: Mutex<FrameTap> = Default::default();
@@ -166,7 +167,7 @@ pub extern "system" fn Java_ffi_FFI_onScreenCamFrame(
     if data.is_null() || width <= 0 || height <= 0 || row_stride <= 0 {
         return 1;
     }
-    // Copied inside this call, while MainService still holds the image.
+    // Copied inside this call, while ScreenCapture still holds the image.
     let data = unsafe { std::slice::from_raw_parts(data as *const u8, len) };
     SCREENCAM_TAP.lock().unwrap().offer(
         data,
@@ -246,6 +247,23 @@ pub extern "system" fn Java_ffi_FFI_init(env: JNIEnv, _class: JClass, ctx: JObje
             *MAIN_SERVICE_CTX.write().unwrap() = Some(context);
             init_ndk_context(java_vm, context_jobject);
         }
+    }
+}
+
+/// ScreenCam has its own service. MainService may never be started.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_initScreenCam(env: JNIEnv, _class: JClass, service: JObject) {
+    let Ok(jvm) = env.get_java_vm() else {
+        return;
+    };
+    {
+        let mut lock = JVM.write().unwrap();
+        if lock.is_none() {
+            *lock = Some(jvm);
+        }
+    }
+    if let Ok(service) = env.new_global_ref(service) {
+        *SCREENCAM_SERVICE_CTX.write().unwrap() = Some(service);
     }
 }
 
@@ -483,9 +501,10 @@ pub fn call_main_service_set_by_name(
     }
 }
 
-/// Runs `f` with the MainService object. Gallery calls can take seconds, so unlike
+/// Runs `f` with a service object. Gallery calls can take seconds, so unlike
 /// the calls above no lock is held meanwhile.
-fn with_main_service<R>(
+fn with_service<R>(
+    service: &RwLock<Option<GlobalRef>>,
     f: impl FnOnce(&mut JNIEnv, &GlobalRef) -> JniResult<R>,
 ) -> JniResult<R> {
     let jvm = {
@@ -494,7 +513,7 @@ fn with_main_service<R>(
         // SAFETY: the pointer comes from a live JavaVM, which is never destroyed on Android.
         unsafe { JavaVM::from_raw(jvm.get_java_vm_pointer())? }
     };
-    let ctx = MAIN_SERVICE_CTX
+    let ctx = service
         .read()
         .unwrap()
         .clone()
@@ -507,6 +526,42 @@ fn with_main_service<R>(
         env.exception_clear().ok();
     }
     res
+}
+
+fn with_main_service<R>(
+    f: impl FnOnce(&mut JNIEnv, &GlobalRef) -> JniResult<R>,
+) -> JniResult<R> {
+    with_service(&MAIN_SERVICE_CTX, f)
+}
+
+pub fn call_screencam_service_get(name: &str) -> JniResult<String> {
+    with_service(&SCREENCAM_SERVICE_CTX, |env, ctx| {
+        let name = JObject::from(env.new_string(name)?);
+        let res = env
+            .call_method(
+                ctx,
+                "rustGet",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        let res = JString::from(res);
+        let res = env.get_string(&res)?;
+        Ok(res.to_string_lossy().to_string())
+    })
+}
+
+pub fn call_screencam_service_set(name: &str) -> JniResult<()> {
+    with_service(&SCREENCAM_SERVICE_CTX, |env, ctx| {
+        let name = JObject::from(env.new_string(name)?);
+        env.call_method(
+            ctx,
+            "rustSet",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&name)],
+        )?;
+        Ok(())
+    })
 }
 
 fn gallery_json(

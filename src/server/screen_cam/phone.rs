@@ -2,7 +2,7 @@
 //!
 //! Everything after the encoder (RTP, RTSP, ONVIF, credentials) is the same as
 //! on a PC. What changes is where the picture comes from: Android captures it
-//! in MainService, which shares it with remote control, and the phone turns
+//! in ScreenCamService, apart from remote control, and the phone turns
 //! while a recorder expects a camera of constant size.
 //!
 //! Nothing is sent unless the panel ordered it and issued credentials: a phone
@@ -53,6 +53,17 @@ pub(super) fn current_block_reason() -> Option<&'static str> {
     )
 }
 
+/// Returns with the first order to transmit. Until then a phone that only
+/// listens to the panel opens no port and does nothing else.
+#[cfg(target_os = "android")]
+pub(super) fn wait_for_order() {
+    while !is_enabled() {
+        set_status("disabled");
+        set_last_error(current_block_reason().unwrap_or_default());
+        std::thread::sleep(POLICY_CACHE_TTL);
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct SourceState {
@@ -73,35 +84,35 @@ mod android {
     use super::*;
     pub use scrap::android::ffi::take_screencam_frame as take_frame;
     pub use scrap::frame_tap::TapFrame;
-    use scrap::android::{call_main_service_get_by_name, call_main_service_set_by_name};
+    use scrap::android::{call_screencam_service_get, call_screencam_service_set};
 
     pub fn state() -> SourceState {
-        call_main_service_get_by_name("screencam_state")
+        call_screencam_service_get("state")
             .ok()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     }
 
     pub fn encoder() -> Option<PhoneEncoder> {
-        let json = call_main_service_get_by_name("screencam_encoder").ok()?;
+        let json = call_screencam_service_get("encoder").ok()?;
         serde_json::from_str(&json).ok()
     }
 
     /// `None` while the service is not there to answer.
     pub fn local_ip() -> Option<String> {
-        call_main_service_get_by_name("screencam_local_ip").ok()
+        call_screencam_service_get("local_ip").ok()
     }
 
     /// Safe to repeat: it does nothing while already capturing.
     pub fn start() {
-        if let Err(e) = call_main_service_set_by_name("screencam_start", None, None) {
+        if let Err(e) = call_screencam_service_set("start") {
             log::debug!("[screencam] could not start the phone capture: {e}");
         }
     }
 
     pub fn stop() {
         scrap::android::ffi::set_screencam_interval(None);
-        if let Err(e) = call_main_service_set_by_name("screencam_stop", None, None) {
+        if let Err(e) = call_screencam_service_set("stop") {
             log::debug!("[screencam] could not stop the phone capture: {e}");
         }
     }

@@ -244,6 +244,34 @@ fn screen_cam_status() -> Option<Value> {
     None
 }
 
+/// Tells the panel how this phone is while nothing else does: the heartbeat
+/// below stops with remote control, and the app's own with its window.
+/// The panel takes a device for offline after 40 seconds of silence.
+#[cfg(all(target_os = "android", feature = "screencam"))]
+pub async fn screen_cam_heartbeat() {
+    let mut interval = crate::rustdesk_interval(tokio::time::interval(TIME_HEARTBEAT));
+    loop {
+        interval.tick().await;
+        let url = heartbeat_url();
+        let id = Config::get_id();
+        // Same condition as the panel link: nobody has signed in yet.
+        if url.is_empty()
+            || id.is_empty()
+            || LocalConfig::get_option("screencam-panel-token").is_empty()
+        {
+            continue;
+        }
+        let body = json!({
+            "id": id,
+            "uuid": crate::encode64(hbb_common::get_uuid()),
+            "screen_cam": screen_cam_status(),
+        });
+        if let Err(e) = crate::post_request(url, body.to_string(), "").await {
+            log::debug!("[screencam] heartbeat failed: {e}");
+        }
+    }
+}
+
 #[cfg(all(test, windows, feature = "screencam"))]
 mod screen_cam_heartbeat_tests {
     use super::*;

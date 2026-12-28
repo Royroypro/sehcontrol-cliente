@@ -9,10 +9,12 @@ import android.util.Log
 
 class PermissionRequestTransparentActivity: Activity() {
     private val logTag = "permissionRequest"
+    private val forScreenCam by lazy { intent.getBooleanExtra(EXT_FOR_SCREENCAM, false) }
 
     companion object {
         @Volatile
         var showing = false
+        /** The last request made for ScreenCam. */
         @Volatile
         var declined = false
     }
@@ -44,7 +46,7 @@ class PermissionRequestTransparentActivity: Activity() {
             if (resultCode == RESULT_OK && data != null) {
                 launchService(data)
             } else {
-                declined = true
+                if (forScreenCam) declined = true
                 setResult(RES_FAILED)
             }
         }
@@ -53,6 +55,10 @@ class PermissionRequestTransparentActivity: Activity() {
     }
 
     private fun launchService(mediaProjectionResultIntent: Intent) {
+        if (forScreenCam) {
+            ScreenCamService.usePermission(this, mediaProjectionResultIntent)
+            return
+        }
         Log.d(logTag, "Launch MainService")
         val serviceIntent = Intent(this, MainService::class.java)
         serviceIntent.action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE

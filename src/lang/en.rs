@@ -326,6 +326,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("gallery_no_permission_tip", "The phone has not allowed access to its files. Turn it on in the app of the phone."),
         ("gallery_error_tip", "Could not read the gallery of the phone"),
         ("screencam_authorize_tip", "Tap here to authorize recording the screen"),
+        ("screencam_listening_tip", "Waiting for orders from the panel"),
+        ("screencam_prepare_tip", "Your account's panel can record this screen with ScreenCam. Allow notifications, display over other apps and running in the background, so that it also works with the app closed. Android will ask you before recording."),
         ("screencam_recording_tip", "ScreenCam is sending this screen to the recorder"),
         ("screencam_no_local_network_tip", "Connect the phone to the recorder's WiFi network"),
         ("screencam_missing_credentials_tip", "Not transmitting: create its credentials in the web panel"),

@@ -6,6 +6,7 @@ import android.content.Context
 import java.nio.ByteBuffer
 
 import com.carriez.sehcontrol.RdClipboardManager
+import com.carriez.sehcontrol.ScreenCamService
 
 object FFI {
     init {
@@ -17,6 +18,8 @@ object FFI {
     external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(app_dir: String, custom_client_config: String)
     external fun startService()
+    external fun initScreenCam(service: ScreenCamService)
+    external fun startScreenCam(app_dir: String)
     external fun onVideoFrameUpdate(buf: ByteBuffer)
     external fun onScreenCamFrame(buf: ByteBuffer, width: Int, height: Int, rowStride: Int): Boolean
     external fun onAudioFrameUpdate(buf: ByteBuffer)
