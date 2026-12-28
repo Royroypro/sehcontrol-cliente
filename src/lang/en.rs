@@ -327,5 +327,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("gallery_error_tip", "Could not read the gallery of the phone"),
         ("screencam_authorize_tip", "Tap here to authorize recording the screen"),
         ("screencam_recording_tip", "ScreenCam is sending this screen to the recorder"),
+        ("screencam_no_local_network_tip", "Connect the phone to the recorder's WiFi network"),
+        ("screencam_missing_credentials_tip", "Not transmitting: create its credentials in the web panel"),
+        ("screencam_capture_not_started_tip", "The capture is authorized but does not start. Restart the phone"),
     ].iter().cloned().collect();
 }

@@ -1113,6 +1113,8 @@ pub fn start(cfg: ScreenCamConfig) {
             *LIVE_STATE.lock().unwrap() = None;
             return;
         }
+        #[cfg(target_os = "android")]
+        phone::keep_address_current(cfg.rtsp_port);
         // Best-effort: WS-Discovery needs UDP 3702, which some other ONVIF
         // responder or app on the host may already hold — that must not take
         // ScreenCam's actual video down with it, so a failure here only logs
@@ -1544,6 +1546,7 @@ fn set_local_ip(ip: &str) {
 /// instead of a specific RTSP client's — this is for the heartbeat, which
 /// needs one representative LAN IP for the whole machine, not a per-viewer
 /// answer. 8.8.8.8:80 is never actually contacted.
+#[cfg(windows)]
 fn detect_local_ip() -> Option<String> {
     use std::net::UdpSocket;
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;

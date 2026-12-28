@@ -98,9 +98,14 @@ impl InfoUploaded {
 /// (both started from `start_server`'s `is_server` branch in src/server.rs),
 /// so there's no cross-process staleness to work around here — the cached
 /// copy is already correct.
-#[cfg(all(windows, feature = "screencam"))]
+#[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
 fn screen_cam_status() -> Option<Value> {
-    let display_status = crate::server::screen_cam::heartbeat_display_status();
+    let display_status = if cfg!(target_os = "android") {
+        // A phone has no displays to choose from.
+        Some(json!({}))
+    } else {
+        crate::server::screen_cam::heartbeat_display_status()
+    };
     Some(build_screen_cam_status(ScreenCamHeartbeatStatus {
         raw_state: LocalConfig::get_option("screencam-actual-state"),
         licensed: LocalConfig::get_option_from_file("screencam-licensed") == "Y",
@@ -128,7 +133,7 @@ fn screen_cam_status() -> Option<Value> {
     }))
 }
 
-#[cfg(all(windows, feature = "screencam"))]
+#[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
 struct ScreenCamHeartbeatStatus {
     raw_state: String,
     licensed: bool,
@@ -146,7 +151,7 @@ struct ScreenCamHeartbeatStatus {
     display_status: Value,
 }
 
-#[cfg(all(windows, feature = "screencam"))]
+#[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
 fn build_screen_cam_status(status: ScreenCamHeartbeatStatus) -> Value {
     let actual_state = if status.raw_state == "running" {
         "running"
@@ -234,7 +239,7 @@ fn build_screen_cam_status(status: ScreenCamHeartbeatStatus) -> Value {
     Value::Object(v)
 }
 
-#[cfg(not(all(windows, feature = "screencam")))]
+#[cfg(not(all(any(windows, target_os = "android"), feature = "screencam")))]
 fn screen_cam_status() -> Option<Value> {
     None
 }

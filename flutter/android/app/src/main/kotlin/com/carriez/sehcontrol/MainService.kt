@@ -108,6 +108,7 @@ class MainService : Service() {
             }
             "screencam_state" -> screenCamState()
             "screencam_encoder" -> screenCam.encoder()
+            "screencam_local_ip" -> screenCam.localIp()
             else -> ""
         }
     }

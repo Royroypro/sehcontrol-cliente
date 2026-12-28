@@ -15,6 +15,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 // Client notifications start at NOTIFY_ID_OFFSET (100).
 const val SCREENCAM_PERMISSION_NOTIFY_ID = 90
@@ -135,6 +137,26 @@ class ScreenCam(private val context: Context) {
     fun permissionSettled() {
         forgetRequest()
         NotificationManagerCompat.from(context).cancel(SCREENCAM_PERMISSION_NOTIFY_ID)
+    }
+
+    /**
+     * The address a recorder can reach, empty without a local network. By
+     * interface: the default route may be mobile data or a VPN.
+     */
+    fun localIp(): String {
+        return try {
+            val up = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp }
+            // The WiFi or cable it joined first, then its own hotspot.
+            listOf("wlan", "eth", "swlan", "ap").firstNotNullOfOrNull { prefix ->
+                up.filter { it.name.startsWith(prefix) }.sortedBy { it.name }
+                    .flatMap { it.inetAddresses.toList() }
+                    .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+                    ?.hostAddress
+            }.orEmpty()
+        } catch (e: Exception) {
+            Log.w(logTag, "could not read the local address: $e")
+            ""
+        }
     }
 
     /**

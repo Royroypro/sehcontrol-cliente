@@ -19,6 +19,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../widgets/dialog.dart';
+import '../widgets/screencam_settings.dart';
 import 'home_page.dart';
 import 'scan_page.dart';
 
@@ -1000,6 +1001,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             title: Text(translate("Share screen")),
             tiles: shareScreenTiles,
           ),
+        if (isAndroid && !outgoingOnly)
+          const CustomSettingsSection(child: ScreenCamSettings()),
         if (!bind.isIncomingOnly()) defaultDisplaySection(),
         if (isAndroid &&
             !disabledSettings &&

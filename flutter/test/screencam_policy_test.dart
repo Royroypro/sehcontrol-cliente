@@ -303,7 +303,8 @@ void main() {
 
     test('port overrides only reach the daemon when they are usable', () {
       expect(
-        screenCamHistoricalPolicyValues({'rtsp_port_override': 8554, 'onvif_port_override': 8080}),
+        screenCamHistoricalPolicyValues(
+            {'rtsp_port_override': 8554, 'onvif_port_override': 8080}),
         {
           'screencam-policy-rtsp-port': '8554',
           'screencam-policy-onvif-port': '8080',
@@ -460,7 +461,12 @@ void main() {
     });
 
     test('needs a licence and an explicit order', () {
-      for (final policy in [('', ''), ('N', 'running'), ('', 'running'), ('Y', '')]) {
+      for (final policy in [
+        ('', ''),
+        ('N', 'running'),
+        ('', 'running'),
+        ('Y', '')
+      ]) {
         expect(
           ScreenCamOrderTracker()
               .update(licensed: policy.$1, desiredState: policy.$2),
@@ -468,5 +474,30 @@ void main() {
         );
       }
     });
+  });
+
+  test('a phone shows the address it has now, or none', () {
+    expect(screenCamRtspUrl('192.168.0.123', '8554'),
+        'rtsp://192.168.0.123:8554/live/main');
+    expect(
+        screenCamRtspUrl('10.0.0.7', '8554'), 'rtsp://10.0.0.7:8554/live/main');
+    expect(screenCamRtspUrl('', '8554'), isNull);
+    expect(screenCamRtspUrl('10.0.0.7', ''), isNull);
+  });
+
+  test('a phone explains what is missing', () {
+    final permission = screenCamPhoneStatus(
+        'permission_required', 'screen_permission_required');
+    expect(permission.needsPermission, isTrue);
+    expect(screenCamPhoneStatus('disabled', 'missing_credentials').text,
+        'screencam_missing_credentials_tip');
+    expect(screenCamPhoneStatus('error', 'no_h264_encoder: none').text,
+        'screencam_status_unsupported');
+    expect(screenCamPhoneStatus('error', 'rtsp_port_unavailable: 8554').text,
+        'rtsp_port_unavailable: 8554');
+    final running = screenCamPhoneStatus('running', '');
+    expect(running.isError, isFalse);
+    expect(running.text, 'screencam_status_running');
+    expect(screenCamPhoneStatus('', '').text, 'screencam_status_disabled');
   });
 }

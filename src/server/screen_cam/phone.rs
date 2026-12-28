@@ -87,6 +87,11 @@ mod android {
         serde_json::from_str(&json).ok()
     }
 
+    /// `None` while the service is not there to answer.
+    pub fn local_ip() -> Option<String> {
+        call_main_service_get_by_name("screencam_local_ip").ok()
+    }
+
     /// Safe to repeat: it does nothing while already capturing.
     pub fn start() {
         if let Err(e) = call_main_service_set_by_name("screencam_start", None, None) {
@@ -127,9 +132,25 @@ mod android {
     pub fn encoder() -> Option<PhoneEncoder> {
         None
     }
+    pub fn local_ip() -> Option<String> {
+        None
+    }
     pub fn start() {}
     pub fn stop() {}
     pub fn set_interval(_: Duration) {}
+}
+
+/// Keeps the address reported to the panel true, transmitting or not: a phone
+/// changes network, and gets another address on the same one.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(super) fn keep_address_current(rtsp_port: u16) {
+    set_rtsp_port(rtsp_port);
+    std::thread::spawn(|| loop {
+        if let Some(ip) = android::local_ip() {
+            set_local_ip(&ip);
+        }
+        std::thread::sleep(STATUS_INTERVAL);
+    });
 }
 
 /// Releases the capture however the loop ends.
@@ -280,8 +301,6 @@ pub(super) fn capture_loop(
             last_status = Some(Instant::now());
             let clients = state.sessions.lock().unwrap().len();
             set_rtsp_clients(clients);
-            // A phone changes network, and the recorder needs the new address.
-            set_local_ip(&detect_local_ip().unwrap_or_default());
         }
 
         let changed = android::take_frame(&mut frame);

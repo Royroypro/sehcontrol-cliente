@@ -301,3 +301,44 @@ class ScreenCamOrderTracker {
     return ordered;
   }
 }
+
+/// The address a recorder uses, or null while the phone is on no local network.
+String? screenCamRtspUrl(String localIp, String rtspPort) =>
+    localIp.isEmpty || rtspPort.isEmpty
+        ? null
+        : 'rtsp://$localIp:$rtspPort/live/main';
+
+/// What a phone tells its holder. [text] is a translation key, or the error
+/// itself when it is one nobody foresaw.
+({String text, bool isError, bool needsPermission}) screenCamPhoneStatus(
+    String state, String lastError) {
+  if (state == 'permission_required') {
+    return (
+      text: 'screencam_authorize_tip',
+      isError: true,
+      needsPermission: true
+    );
+  }
+  final code = lastError.split(':').first;
+  final known = const {
+    'missing_credentials': 'screencam_missing_credentials_tip',
+    'screen_capture_not_started': 'screencam_capture_not_started_tip',
+    'no_h264_encoder': 'screencam_status_unsupported',
+  }[code];
+  if (known != null) {
+    return (text: known, isError: true, needsPermission: false);
+  }
+  if (state == 'error') {
+    return (
+      text: lastError.isEmpty ? 'screencam_status_error' : lastError,
+      isError: true,
+      needsPermission: false
+    );
+  }
+  final text = const {
+        'running': 'screencam_status_running',
+        'starting': 'screencam_status_starting',
+      }[state] ??
+      'screencam_status_disabled';
+  return (text: text, isError: false, needsPermission: false);
+}
