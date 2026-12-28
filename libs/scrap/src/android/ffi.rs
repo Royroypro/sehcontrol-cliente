@@ -28,6 +28,8 @@ lazy_static! {
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
     static ref SCREENCAM_TAP: Mutex<FrameTap> = Default::default();
+    static ref SCREENCAM_IDLE_IMAGE: Mutex<Option<TapFrame>> = Default::default();
+    static ref SCREENCAM_AUDIO: Mutex<Option<Vec<i16>>> = Default::default(); // None while nobody takes it
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
@@ -38,6 +40,8 @@ lazy_static! {
 
 const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Half a second at 48 kHz. More means that nobody is keeping up.
+const MAX_SCREENCAM_AUDIO: usize = 24_000;
 
 struct FrameRaw {
     name: &'static str,
@@ -176,6 +180,80 @@ pub extern "system" fn Java_ffi_FFI_onScreenCamFrame(
         row_stride as _,
         Instant::now(),
     ) as jboolean
+}
+
+pub fn take_screencam_idle_image() -> Option<TapFrame> {
+    SCREENCAM_IDLE_IMAGE.lock().unwrap().take()
+}
+
+/// An RGBA image without padding, shown while the screen is off.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onScreenCamIdleImage(
+    env: JNIEnv,
+    _class: JClass,
+    buffer: JObject,
+    width: jint,
+    height: jint,
+) {
+    let jb = JByteBuffer::from(buffer);
+    let (Ok(data), Ok(len)) = (
+        env.get_direct_buffer_address(&jb),
+        env.get_direct_buffer_capacity(&jb),
+    ) else {
+        return;
+    };
+    if data.is_null() || width <= 0 || height <= 0 {
+        return;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data as *const u8, len) };
+    *SCREENCAM_IDLE_IMAGE.lock().unwrap() = Some(TapFrame {
+        data: data.to_vec(),
+        width: width as _,
+        height: height as _,
+        stride: width as usize * 4,
+    });
+}
+
+/// Starts (or stops) keeping the sound for ScreenCam.
+pub fn set_screencam_audio(enable: bool) {
+    *SCREENCAM_AUDIO.lock().unwrap() = enable.then(Vec::new);
+}
+
+/// Appends what was recorded since the last time.
+pub fn take_screencam_audio(out: &mut Vec<i16>) {
+    if let Some(samples) = SCREENCAM_AUDIO.lock().unwrap().as_mut() {
+        out.append(samples);
+    }
+}
+
+/// `len` bytes of 16-bit samples, 48 kHz mono.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onScreenCamAudio(
+    env: JNIEnv,
+    _class: JClass,
+    buffer: JObject,
+    len: jint,
+) {
+    let jb = JByteBuffer::from(buffer);
+    let (Ok(data), Ok(capacity)) = (
+        env.get_direct_buffer_address(&jb),
+        env.get_direct_buffer_capacity(&jb),
+    ) else {
+        return;
+    };
+    if data.is_null() || len <= 0 || len as usize > capacity {
+        return;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    if let Some(samples) = SCREENCAM_AUDIO.lock().unwrap().as_mut() {
+        if samples.len() > MAX_SCREENCAM_AUDIO {
+            samples.clear();
+        }
+        samples.extend(
+            data.chunks_exact(2)
+                .map(|sample| i16::from_ne_bytes([sample[0], sample[1]])),
+        );
+    }
 }
 
 #[no_mangle]

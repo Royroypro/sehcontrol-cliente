@@ -64,6 +64,7 @@ const val KEY_START_ON_BOOT_OPT = "KEY_START_ON_BOOT_OPT"
 // The permissions ScreenCam needs were already asked for.
 const val KEY_SCREENCAM_SET_UP = "KEY_SCREENCAM_SET_UP"
 const val KEY_SCREENCAM_STOPPED = "KEY_SCREENCAM_STOPPED"
+const val KEY_SCREENCAM_AUDIO = "KEY_SCREENCAM_AUDIO"
 const val KEY_APP_DIR_CONFIG_PATH = "KEY_APP_DIR_CONFIG_PATH"
 
 @SuppressLint("ConstantLocale")

@@ -66,11 +66,14 @@ object ScreenCapture {
     // The permission was given for ScreenCam: it outlives remote control.
     private var grantedToScreenCam = false
     private var revoked = false
+    private val screenCamAudio = ScreenCamAudio()
 
     val isRemoteStart: Boolean
         get() = isStart && usedByRemote
     val isScreenCamStart: Boolean
         get() = isStart && usedByScreenCam
+    val isScreenCamAudioStart: Boolean
+        get() = screenCamAudio.isRunning
 
     // Android 14 asks the user again for every new virtual display.
     private val reuseVirtualDisplay = Build.VERSION.SDK_INT > 33
@@ -106,6 +109,7 @@ object ScreenCapture {
         remoteSide?.onPermissionGranted()
         // Whoever was capturing with the previous permission goes on.
         if (usedByRemote || usedByScreenCam) startRecording()
+        syncScreenCamAudio()
     }
 
     /** Android took the permission back: the user, or the lock screen. */
@@ -123,6 +127,7 @@ object ScreenCapture {
         projection = null
         grantedToScreenCam = false
         revoked = true
+        syncScreenCamAudio()
         remoteSide?.onPermissionLost()
         onScreenCamPermissionLost?.invoke()
     }
@@ -167,20 +172,33 @@ object ScreenCapture {
     }
 
     @Synchronized
-    fun startScreenCam(): Boolean = setUsers(usedByRemote, true)
+    fun startScreenCam(): Boolean =
+        setUsers(usedByRemote, true).also { syncScreenCamAudio() }
 
     /** Keeps the permission, so that the panel can switch it on again. */
     @Synchronized
     fun stopScreenCam() {
         setUsers(usedByRemote, false)
+        syncScreenCamAudio()
     }
 
     @Synchronized
     fun leaveScreenCam() {
         setUsers(usedByRemote, false)
+        syncScreenCamAudio()
         onScreenCamPermissionLost = null
         grantedToScreenCam = false
         if (remoteSide == null) endProjection()
+    }
+
+    /**
+     * To call after its setting changes too. Turning the phone restarts the
+     * capture of the picture, but not this.
+     */
+    @Synchronized
+    fun syncScreenCamAudio() {
+        val wanted = usedByScreenCam && ScreenCamAudio.isEnabled(appContext)
+        screenCamAudio.sync(if (wanted) projection else null)
     }
 
     /**

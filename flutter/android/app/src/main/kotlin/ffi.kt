@@ -22,6 +22,8 @@ object FFI {
     external fun startScreenCam(app_dir: String)
     external fun onVideoFrameUpdate(buf: ByteBuffer)
     external fun onScreenCamFrame(buf: ByteBuffer, width: Int, height: Int, rowStride: Int): Boolean
+    external fun onScreenCamIdleImage(buf: ByteBuffer, width: Int, height: Int)
+    external fun onScreenCamAudio(buf: ByteBuffer, len: Int)
     external fun onAudioFrameUpdate(buf: ByteBuffer)
     external fun translateLocale(localeName: String, input: String): String
     external fun refreshScreen()

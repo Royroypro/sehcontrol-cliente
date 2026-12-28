@@ -93,13 +93,6 @@
             android:enabled="true"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Listens to the panel, and captures only while it orders so. -->
-        <service
-            android:name=".ScreenCamService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="dataSync|mediaProjection" />
-
         <service
             android:name=".FloatingWindowService"
             android:enabled="true" />

@@ -100,6 +100,13 @@ impl InfoUploaded {
 /// copy is already correct.
 #[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
 fn screen_cam_status() -> Option<Value> {
+    #[cfg(target_os = "android")]
+    if !crate::server::screen_cam::is_started() {
+        // Sehcontrol, which had ScreenCam before it became an app of its own.
+        // See `_readScreenCamStatus` in user_model.dart.
+        return (!LocalConfig::get_option("screencam-actual-state").is_empty())
+            .then(|| json!({"actual_state": "stopped", "last_error": null}));
+    }
     let display_status = if cfg!(target_os = "android") {
         // A phone has no displays to choose from.
         Some(json!({}))

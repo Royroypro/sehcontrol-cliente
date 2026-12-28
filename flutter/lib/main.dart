@@ -204,8 +204,8 @@ void runMobileApp({Widget? home}) async {
   // we try to show a modal login dialog.
   WidgetsBinding.instance
       .addPostFrameCallback((_) => unawaited(_enforceLoginIfRequired()));
-  if (isAndroid) {
-    // The first time it asks for everything ScreenCam needs, before logging in.
+  if (isScreenCamApp) {
+    // The first time it asks for everything it needs, before logging in.
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(
         gFFI.invokeMethod('screencam_prepare',
             bind.mainGetLocalOption(key: 'screencam-licensed') == 'Y')));

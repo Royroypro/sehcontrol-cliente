@@ -27,7 +27,10 @@ Future<void> fetchAndroidMachineId() async {
     final rawId = await const MethodChannel('mChannel')
         .invokeMethod('get_value', 'KEY_ANDROID_ID');
     if (rawId is String && rawId.isNotEmpty) {
-      _androidMachineIdCache = sha256.convert(utf8.encode(rawId)).toString();
+      // Android gives both apps the same one, and the panel would take the
+      // second to sign in for a reinstall of the first.
+      final id = isScreenCamApp ? '$rawId:screencam' : rawId;
+      _androidMachineIdCache = sha256.convert(utf8.encode(id)).toString();
     }
   } catch (e) {
     debugPrint('Failed to fetch Android machine id: $e');

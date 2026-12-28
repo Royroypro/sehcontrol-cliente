@@ -324,6 +324,11 @@ class UserModel {
   Map<String, dynamic>? _readScreenCamStatus() {
     final rawState = bind.mainGetLocalOption(key: 'screencam-actual-state');
     if (rawState.isEmpty) return null;
+    // Left from when Sehcontrol had ScreenCam. Said so that the panel does
+    // not keep showing it as transmitting.
+    if (isAndroid && !isScreenCamApp) {
+      return {'actual_state': 'stopped', 'last_error': null};
+    }
     // The server's documented contract only has two values for actual_state
     // ("running"/"stopped" — docs/SCREENCAM_PLAN.md section 12, point 2).
     // Rust tracks finer-grained states locally ("starting"/"disabled"/"error"
@@ -852,7 +857,10 @@ class UserModel {
       if (resp.statusCode == 200) {
         final data = jsonDecode(decode_http_response(resp));
         if (data is Map && data['screen_cam'] is Map) {
-          v1ScreenCamPolicy = data['screen_cam'] as Map;
+          // An empty one also clears what an older version stored.
+          v1ScreenCamPolicy = isAndroid && !isScreenCamApp
+              ? const {}
+              : data['screen_cam'] as Map;
           await _persistScreenCamPolicyHistory(v1ScreenCamPolicy);
         }
         // Server explicitly sends `null` (not just omits the field) when the
@@ -985,7 +993,7 @@ class UserModel {
   /// Android's own service listens to the panel and obeys it. The app only has
   /// to ask for the capture while someone is looking, so that the order does not.
   static Future<void> _prepareScreenCam() async {
-    if (!isAndroid ||
+    if (!isScreenCamApp ||
         bind.mainGetLocalOption(key: 'screencam-licensed') != 'Y') {
       return;
     }
@@ -1003,6 +1011,7 @@ class UserModel {
   /// daemon validates every value again before storing it.
   static Future<void> _persistScreenCamPolicyHistoryPartial(
       Map screenCam) async {
+    if (isAndroid && !isScreenCamApp) return;
     for (final entry in screenCamHistoricalPolicyValues(screenCam).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }

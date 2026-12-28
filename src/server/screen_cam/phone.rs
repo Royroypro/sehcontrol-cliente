@@ -21,7 +21,11 @@ const PERMISSION_REQUIRED: &str = "permission_required";
 /// not start is reported.
 const REFUSALS_BEFORE_ERROR: u32 = 5;
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
-const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const SOURCE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+/// While the screen is off: enough for a recorder not to report the camera as
+/// lost, and little to send or store.
+const IDLE_IMAGE_INTERVAL: Duration = Duration::from_secs(1);
+const AUDIO_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Why the phone must not transmit, or `None` when it may.
 ///
@@ -69,6 +73,9 @@ pub(super) fn wait_for_order() {
 struct SourceState {
     permission: bool,
     capturing: bool,
+    /// The sound of the phone is being recorded too.
+    audio: bool,
+    screen_off: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -82,7 +89,10 @@ struct PhoneEncoder {
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
-    pub use scrap::android::ffi::take_screencam_frame as take_frame;
+    pub use scrap::android::ffi::{
+        set_screencam_audio as set_audio, take_screencam_audio as take_audio,
+        take_screencam_frame as take_frame,
+    };
     pub use scrap::frame_tap::TapFrame;
     use scrap::android::{call_screencam_service_get, call_screencam_service_set};
 
@@ -101,6 +111,12 @@ mod android {
     /// `None` while the service is not there to answer.
     pub fn local_ip() -> Option<String> {
         call_screencam_service_get("local_ip").ok()
+    }
+
+    /// Drawn by Android, which has the fonts.
+    pub fn idle_image() -> Option<TapFrame> {
+        call_screencam_service_set("idle_image").ok()?;
+        scrap::android::ffi::take_screencam_idle_image()
     }
 
     /// Safe to repeat: it does nothing while already capturing.
@@ -137,6 +153,8 @@ mod android {
     pub fn take_frame(_: &mut TapFrame) -> bool {
         false
     }
+    pub fn set_audio(_: bool) {}
+    pub fn take_audio(_: &mut Vec<i16>) {}
     pub fn state() -> SourceState {
         SourceState::default()
     }
@@ -144,6 +162,9 @@ mod android {
         None
     }
     pub fn local_ip() -> Option<String> {
+        None
+    }
+    pub fn idle_image() -> Option<TapFrame> {
         None
     }
     pub fn start() {}
@@ -171,6 +192,97 @@ impl Drop for CaptureLease {
     fn drop(&mut self) {
         android::stop();
     }
+}
+
+/// Sends the sound of one stream epoch until dropped.
+struct AudioTrack {
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AudioTrack {
+    /// `start` is the zero of the clock of the picture.
+    fn start(state: Arc<SharedState>, epoch: u64, start: Instant) -> std::io::Result<Self> {
+        let mut payloader = audio::AudioPayloader::new();
+        state
+            .audio_stats
+            .begin_epoch(epoch, payloader.ssrc(), payloader.next_seq());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let is_paused = paused.clone();
+        android::set_audio(true);
+        let thread = std::thread::Builder::new()
+            .name("screencam-audio".to_owned())
+            .spawn(move || {
+                let mut downsampler = audio::Downsampler::new();
+                let mut captured = Vec::new();
+                let mut samples = Vec::new();
+                while !stopped.load(Ordering::Acquire) {
+                    std::thread::sleep(AUDIO_POLL_INTERVAL);
+                    captured.clear();
+                    android::take_audio(&mut captured);
+                    if is_paused.load(Ordering::Acquire) {
+                        // The clock of the payloader skips the gap.
+                        samples.clear();
+                        continue;
+                    }
+                    downsampler.push(&captured, &mut samples);
+                    let whole = samples.len() - samples.len() % audio::PACKET_SAMPLES;
+                    for part in samples[..whole].chunks(audio::PACKET_SAMPLES) {
+                        let (timestamp, packet) = payloader.packetize(part, start.elapsed());
+                        send_audio(&state, epoch, &payloader, timestamp, packet);
+                    }
+                    samples.drain(..whole);
+                }
+            })?;
+        Ok(Self {
+            stop,
+            paused,
+            thread: Some(thread),
+        })
+    }
+
+    fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+}
+
+impl Drop for AudioTrack {
+    fn drop(&mut self) {
+        android::set_audio(false);
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.join().ok();
+        }
+    }
+}
+
+fn send_audio(
+    state: &SharedState,
+    epoch: u64,
+    payloader: &audio::AudioPayloader,
+    timestamp: u32,
+    packet: Vec<u8>,
+) {
+    let sessions = snapshot_matching(&state.sessions, |session| session.epoch() == epoch);
+    let packets = vec![packet];
+    state.audio_stats.record_access_unit(
+        epoch,
+        payloader.ssrc(),
+        payloader.next_seq(),
+        timestamp,
+        &packets,
+    );
+    let packet = Arc::new(rtsp::RtpAccessUnit::new(packets));
+    for session in sessions {
+        session.dispatch_audio(epoch, packet.clone());
+    }
+}
+
+fn idle_image_due(motion_only: bool, since_last: Option<Duration>) -> bool {
+    since_last.map_or(true, |since| !motion_only && since >= IDLE_IMAGE_INTERVAL)
 }
 
 fn open_encoder(best: &PhoneEncoder, cfg: &ScreenCamConfig) -> ResultType<(Encoder, usize, usize)> {
@@ -220,14 +332,14 @@ pub(super) fn capture_loop(
     let _lease = CaptureLease;
     let mut permission_reported = false;
     let mut refusals = 0;
-    loop {
+    let has_audio = loop {
         if !is_enabled() {
             return Ok(CaptureExit::Disabled);
         }
         android::start();
         let source = android::state();
         if source.capturing {
-            break;
+            break source.audio;
         }
         if !source.permission && !permission_reported {
             permission_reported = true;
@@ -247,7 +359,8 @@ pub(super) fn capture_loop(
             }
         }
         std::thread::sleep(POLICY_CACHE_TTL);
-    }
+    };
+    state.has_audio.store(has_audio, Ordering::SeqCst);
 
     let (mut encoder, width, height) = open_encoder(&best, &cfg)?;
     let format = encoder.yuvfmt();
@@ -268,7 +381,7 @@ pub(super) fn capture_loop(
     set_status("running");
     set_last_error("");
     log::info!(
-        "[screencam] phone screen at {width}x{height}, {} fps, quality {}, encoder {}",
+        "[screencam] phone screen at {width}x{height}, {} fps, quality {}, encoder {}, sound: {has_audio}",
         cfg.fps,
         cfg.quality,
         best.name
@@ -279,11 +392,25 @@ pub(super) fn capture_loop(
         .rtp_stats
         .begin_epoch(stream_epoch, payloader.ssrc(), payloader.next_seq());
     let start = Instant::now();
+    let audio = if has_audio {
+        Some(AudioTrack::start(state.clone(), stream_epoch, start)?)
+    } else {
+        None
+    };
     let mut frame = android::TapFrame::default();
     let mut yuv = Vec::new();
     let mut has_last_yuv = false;
+    let mut idle_image = Letterbox::new(width, height);
+    if let Some(drawn) = android::idle_image() {
+        idle_image.draw(&drawn.data, drawn.width, drawn.height, drawn.stride)?;
+    }
+    let mut idle_yuv = Vec::new();
+    idle_image.to_yuv(&format, &mut idle_yuv)?;
+    drop(idle_image);
+    let mut screen_off = false;
+    let mut last_idle_image: Option<Instant> = None;
     let mut last_status: Option<Instant> = None;
-    let mut last_source_check = Instant::now();
+    let mut last_source_check: Option<Instant> = None;
 
     loop {
         let loop_start = Instant::now();
@@ -299,13 +426,28 @@ pub(super) fn capture_loop(
             log::info!("[screencam] fps or quality changed, rebuilding the encoder");
             return Ok(CaptureExit::Reconfigure);
         }
-        if last_source_check.elapsed() >= SOURCE_CHECK_INTERVAL {
-            last_source_check = Instant::now();
-            if !android::state().capturing {
+        let mut woke_up = false;
+        if last_source_check.map_or(true, |at| at.elapsed() >= SOURCE_CHECK_INTERVAL) {
+            last_source_check = Some(Instant::now());
+            let source = android::state();
+            if !source.capturing {
                 // Never go on repeating the last picture: the recording would
                 // look fine while showing nothing real.
                 log::warn!("[screencam] Android stopped the screen capture");
                 return Ok(CaptureExit::Reconfigure);
+            }
+            if source.audio != has_audio {
+                // A client learns which tracks there are when it connects.
+                log::info!("[screencam] sound switched, starting a new stream");
+                return Ok(CaptureExit::Reconfigure);
+            }
+            if source.screen_off != screen_off {
+                screen_off = source.screen_off;
+                woke_up = !screen_off;
+                last_idle_image = None;
+                if let Some(audio) = &audio {
+                    audio.pause(screen_off);
+                }
             }
         }
         if last_status.map_or(true, |at| at.elapsed() >= STATUS_INTERVAL) {
@@ -320,10 +462,23 @@ pub(super) fn capture_loop(
             image.to_yuv(&format, &mut yuv)?;
             has_last_yuv = true;
         }
-        if changed || should_repeat_last_frame(transmission.motion_only, false, has_last_yuv) {
+        let picture = if screen_off {
+            idle_image_due(transmission.motion_only, last_idle_image.map(|at| at.elapsed())).then(
+                || {
+                    last_idle_image = Some(Instant::now());
+                    &idle_yuv
+                },
+            )
+        } else {
+            (changed
+                || (woke_up && has_last_yuv)
+                || should_repeat_last_frame(transmission.motion_only, false, has_last_yuv))
+            .then_some(&yuv)
+        };
+        if let Some(picture) = picture {
             encode_screen_cam_input(
                 &mut encoder,
-                EncodeInput::YUV(&yuv),
+                EncodeInput::YUV(picture),
                 &state,
                 &mut payloader,
                 stream_epoch,
@@ -331,9 +486,10 @@ pub(super) fn capture_loop(
                 RTP_MTU,
             );
         }
+        let pace = if screen_off { SOURCE_CHECK_INTERVAL } else { spf };
         let elapsed = loop_start.elapsed();
-        if elapsed < spf {
-            std::thread::sleep(spf - elapsed);
+        if elapsed < pace {
+            std::thread::sleep(pace - elapsed);
         }
     }
 }
@@ -356,12 +512,23 @@ mod tests {
     fn the_answers_from_android_are_understood() {
         let state: SourceState =
             serde_json::from_str(r#"{"permission":true,"capturing":false}"#).unwrap();
-        assert!(state.permission && !state.capturing);
+        assert!(state.permission && !state.capturing && !state.audio && !state.screen_off);
         let encoder: PhoneEncoder =
             serde_json::from_str(r#"{"name":"c2.mtk.avc.encoder","width":1920,"height":1080}"#)
                 .unwrap();
         assert_eq!((encoder.width, encoder.height), (1920, 1080));
         assert!(serde_json::from_str::<PhoneEncoder>("").is_err());
+    }
+
+    #[test]
+    fn a_dark_screen_sends_one_image_a_second() {
+        let half = Duration::from_millis(500);
+        assert!(idle_image_due(false, None));
+        assert!(!idle_image_due(false, Some(half)));
+        assert!(idle_image_due(false, Some(half * 2)));
+        // Only changes were asked for: going dark is one.
+        assert!(idle_image_due(true, None));
+        assert!(!idle_image_due(true, Some(half * 100)));
     }
 
     #[test]

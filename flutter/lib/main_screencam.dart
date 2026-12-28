@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'common.dart';
 import 'main.dart';
 import 'mobile/pages/screencam_page.dart';
 
@@ -8,5 +9,6 @@ import 'mobile/pages/screencam_page.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   kBootArgs = [];
+  isScreenCamApp = true;
   runMobileApp(home: const ScreenCamPage());
 }

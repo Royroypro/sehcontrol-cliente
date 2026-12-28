@@ -19,6 +19,9 @@
 // refactor is planned before this is considered done, not before it's first
 // tested against VLC/an NVR.
 
+// Only a phone sends sound.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod audio;
 mod auth;
 mod display;
 mod onvif;
@@ -31,7 +34,7 @@ mod rtp;
 mod rtsp;
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -336,6 +339,11 @@ pub struct SharedState {
     /// and by the RTCP reporter. Lives here rather than next to the payloader
     /// because both readers outlive any single `capture_loop` run.
     pub(super) rtp_stats: rtp::RtpStreamStats,
+    /// The same for the sound, whose clock runs at `audio::SAMPLE_RATE`.
+    pub(super) audio_stats: rtp::RtpStreamStats,
+    /// Whether this stream has sound. Settled before an epoch can be
+    /// described, and the same until it ends.
+    pub(super) has_audio: AtomicBool,
 }
 
 impl SharedState {
@@ -365,6 +373,8 @@ impl SharedState {
             preview_tap,
             preview_control,
             rtp_stats: rtp::RtpStreamStats::new(),
+            audio_stats: rtp::RtpStreamStats::new(),
+            has_audio: AtomicBool::new(false),
         }
     }
 
@@ -1094,6 +1104,8 @@ const MAX_CONSECUTIVE_REBUILDS: u32 = 5;
 /// e.g. no encoder found, otherwise backs off up to MIN(30s) instead of
 /// hammering retries).
 pub fn start(cfg: ScreenCamConfig) {
+    #[cfg(target_os = "android")]
+    STARTED.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         #[cfg(target_os = "android")]
         let cfg = {
@@ -1817,6 +1829,15 @@ fn capture_loop(mut cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType
             std::thread::sleep(spf - elapsed);
         }
     }
+}
+
+#[cfg(target_os = "android")]
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this is the app that has ScreenCam. Sehcontrol uses the same library.
+#[cfg(target_os = "android")]
+pub(crate) fn is_started() -> bool {
+    STARTED.load(Ordering::SeqCst)
 }
 
 /// Payload only, well under Ethernet MTU with headroom for IP/UDP/RTP headers.

@@ -1,5 +1,5 @@
 <resources>
-    <string name="screencam_autostart">Activa "Inicio automático" para Sehcontrol, para que el teléfono no cierre ScreenCam al ahorrar energía.</string>
-    <string name="screencam_background_popup">En "Otros permisos", permite que Sehcontrol abra ventanas emergentes en segundo plano y se muestre en la pantalla de bloqueo.</string>
+    <string name="screencam_autostart">Activa "Inicio automático" para ScreenCam, para que el teléfono no cierre ScreenCam al ahorrar energía.</string>
+    <string name="screencam_background_popup">En "Otros permisos", permite que ScreenCam abra ventanas emergentes en segundo plano y se muestre en la pantalla de bloqueo.</string>
     <string name="screencam_open_settings">Abrir ajustes</string>
 </resources>

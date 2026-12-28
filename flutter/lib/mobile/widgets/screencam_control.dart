@@ -18,6 +18,9 @@ mixin ScreenCamPhoneState<T extends StatefulWidget> on State<T> {
   /// Whoever holds the phone switched it off: it obeys no order from the panel.
   bool stopped = false;
 
+  /// Whether the sound of the phone goes along. Null where it cannot.
+  bool? audio;
+
   String get actualState => _status[0];
   String get rtspUser => _status[4];
   bool get ordered =>
@@ -39,6 +42,7 @@ mixin ScreenCamPhoneState<T extends StatefulWidget> on State<T> {
   void initState() {
     super.initState();
     _loadStopped();
+    _loadAudio();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _read();
       if (status.join('|') != _status.join('|')) {
@@ -56,6 +60,17 @@ mixin ScreenCamPhoneState<T extends StatefulWidget> on State<T> {
   Future<void> _loadStopped() async {
     final value = await gFFI.invokeMethod('screencam_is_stopped');
     if (mounted) setState(() => stopped = value);
+  }
+
+  Future<void> _loadAudio() async {
+    final value = await gFFI.invokeMethod('screencam_audio');
+    if (mounted) setState(() => audio = value);
+  }
+
+  Future<void> setAudio(bool value) async {
+    if (!await confirmAccountPassword()) return;
+    await gFFI.invokeMethod('screencam_set_audio', value);
+    await _loadAudio();
   }
 
   Future<void> setStopped(bool value) async {

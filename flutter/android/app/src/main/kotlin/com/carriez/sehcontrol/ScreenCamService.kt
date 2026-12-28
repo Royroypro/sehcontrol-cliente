@@ -79,13 +79,10 @@ class ScreenCamService : Service() {
             }
         )
 
-        /** Whoever holds the phone switched it off in the app's settings. */
+        /** Until whoever holds the phone switches it on in the app. */
         fun isStopped(context: Context): Boolean = context
             .getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-            .getBoolean(
-                KEY_SCREENCAM_STOPPED,
-                context.resources.getBoolean(R.bool.screencam_starts_stopped)
-            )
+            .getBoolean(KEY_SCREENCAM_STOPPED, true)
 
         /** Stopped, it obeys no order and does not come back by itself. */
         fun setStopped(context: Context, stopped: Boolean) {
@@ -99,7 +96,17 @@ class ScreenCamService : Service() {
             context.stopService(Intent(context, ScreenCamService::class.java))
         }
 
+        /** Adds the sound of the phone to what is transmitted, or removes it. */
+        fun setAudio(context: Context, enabled: Boolean) {
+            ScreenCamAudio.setEnabled(context, enabled)
+            ScreenCapture.syncScreenCamAudio()
+            // So that the notification says it.
+            listen(context)
+        }
+
         private fun start(context: Context, intent: Intent) {
+            // Sehcontrol shares this code, but leaves it to the ScreenCam app.
+            if (!context.resources.getBoolean(R.bool.is_screencam_app)) return
             if (isStopped(context)) return
             watch(context, WATCH_INTERVAL)
             // Without it the native side would not find its settings. The app
@@ -192,6 +199,8 @@ class ScreenCamService : Service() {
         "state" -> JSONObject().apply {
             put("permission", ScreenCapture.projection != null)
             put("capturing", ScreenCapture.isScreenCamStart)
+            put("audio", ScreenCapture.isScreenCamAudioStart)
+            put("screen_off", screenCam.isScreenOff())
         }.toString()
         "encoder" -> screenCam.encoder()
         "local_ip" -> screenCam.localIp()
@@ -204,6 +213,7 @@ class ScreenCamService : Service() {
         when (name) {
             "start" -> startCapture()
             "stop" -> stopCapture()
+            "idle_image" -> screenCam.drawIdleImage()
         }
     }
 
@@ -265,10 +275,11 @@ class ScreenCamService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         // One short line: it stays for as long as the service does.
-        val title = if (capturing) {
-            "ScreenCam: ${translate("screencam_status_running")}"
-        } else {
-            "ScreenCam"
+        val title = when {
+            !capturing -> "ScreenCam"
+            ScreenCamAudio.isEnabled(this) ->
+                "ScreenCam: ${translate("screencam_status_running_audio")}"
+            else -> "ScreenCam: ${translate("screencam_status_running")}"
         }
         val notification = NotificationCompat.Builder(this, LISTENING_CHANNEL)
             .setOngoing(true)

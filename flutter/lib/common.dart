@@ -52,6 +52,10 @@ final globalKey = GlobalKey<NavigatorState>();
 final navigationBarKey = GlobalKey();
 
 final isAndroid = isAndroid_;
+
+/// This is ScreenCam, which on Android is an app of its own: Sehcontrol for
+/// Android does not have it. Set by main_screencam.dart.
+bool isScreenCamApp = false;
 final isIOS = isIOS_;
 final isWindows = isWindows_;
 final isMacOS = isMacOS_;

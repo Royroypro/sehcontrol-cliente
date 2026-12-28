@@ -8,6 +8,7 @@ package com.carriez.sehcontrol
  */
 
 import ffi.FFI
+import android.Manifest
 
 import android.content.ComponentName
 import android.content.Context
@@ -266,6 +267,22 @@ class MainActivity : FlutterActivity() {
                     ScreenCamService.setStopped(this, stopped)
                     if (!stopped) ScreenCamSetup.onEnabled(this)
                     result.success(true)
+                }
+                // Null where Android cannot do it.
+                "screencam_audio" -> result.success(
+                    if (ScreenCamAudio.isSupported) ScreenCamAudio.isEnabled(this) else null
+                )
+                "screencam_set_audio" -> {
+                    if (call.arguments == true) {
+                        ScreenCamSetup.ask(this, listOf(Manifest.permission.RECORD_AUDIO)) {
+                            ScreenCamService.setAudio(this, true)
+                            // Not without the permission.
+                            result.success(ScreenCamAudio.isEnabled(this))
+                        }
+                    } else {
+                        ScreenCamService.setAudio(this, false)
+                        result.success(true)
+                    }
                 }
                 "screencam_prepare" -> {
                     ScreenCamSetup.prepare(this, call.arguments == true)

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import com.hjq.permissions.OnPermissionCallback
 import com.hjq.permissions.XXPermissions
 
 /**
@@ -80,8 +81,26 @@ object ScreenCamSetup {
             return
         }
         explain(activity, translate("screencam_prepare_tip"), translate("OK")) {
-            XXPermissions.with(activity).permission(missing).request { _, _ -> next(activity) }
+            ask(activity, missing) { next(activity) }
         }
+    }
+
+    /** @param settled called once, whatever the answer was */
+    fun ask(activity: Activity, permissions: List<String>, settled: () -> Unit) {
+        XXPermissions.with(activity).permission(permissions).request(object : OnPermissionCallback {
+            // Some given and some refused calls both.
+            private var isSettled = false
+
+            override fun onGranted(granted: MutableList<String>, all: Boolean) = settle()
+
+            override fun onDenied(denied: MutableList<String>, never: Boolean) = settle()
+
+            private fun settle() {
+                if (isSettled) return
+                isSettled = true
+                settled()
+            }
+        })
     }
 
     private fun requestAutostart(activity: Activity) = openXiaomiSettings(

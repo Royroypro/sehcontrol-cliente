@@ -4,6 +4,10 @@ import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -14,9 +18,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import ffi.FFI
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.nio.ByteBuffer
 
 // Client notifications start at NOTIFY_ID_OFFSET (100).
 const val SCREENCAM_PERMISSION_NOTIFY_ID = 90
@@ -30,9 +36,11 @@ class ScreenCam(private val context: Context) {
     private var permissionRequested = false
 
     private val cpuLock: PowerManager.WakeLock by lazy {
-        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sehcontrol:screencam")
+        powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sehcontrol:screencam")
             .apply { setReferenceCounted(false) }
+    }
+    private val powerManager by lazy {
+        context.getSystemService(Context.POWER_SERVICE) as PowerManager
     }
     private val wifiManager by lazy {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -67,6 +75,28 @@ class ScreenCam(private val context: Context) {
         } catch (e: Exception) {
             Log.w(logTag, "could not release locks: $e")
         }
+    }
+
+    /** Also while it only shows the clock on an otherwise dark screen. */
+    fun isScreenOff(): Boolean = !powerManager.isInteractive
+
+    /** Sent in place of the screen while it is off. */
+    fun drawIdleImage() {
+        val image = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.LTGRAY
+            textSize = 56f
+            textAlign = Paint.Align.CENTER
+        }
+        Canvas(image).apply {
+            drawColor(Color.rgb(24, 24, 24))
+            drawText(translate("screencam_screen_off"), width / 2f, height / 2f, paint)
+        }
+        // In memory it is RGBA, like the screen.
+        val pixels = ByteBuffer.allocateDirect(image.byteCount)
+        image.copyPixelsToBuffer(pixels)
+        FFI.onScreenCamIdleImage(pixels, image.width, image.height)
+        image.recycle()
     }
 
     /** A new order from the panel may ask again, even if the last was declined. */

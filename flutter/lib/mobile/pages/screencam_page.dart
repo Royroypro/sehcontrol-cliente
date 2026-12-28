@@ -90,6 +90,14 @@ class _ScreenCamPageState extends State<ScreenCamPage>
                   showToast(translate('Copied'));
                 },
               ),
+            if (audio != null)
+              SwitchListTile(
+                secondary: Icon(audio! ? Icons.volume_up : Icons.volume_off),
+                title: Text(translate('screencam_audio')),
+                subtitle: Text(translate('screencam_audio_tip')),
+                value: audio!,
+                onChanged: setAudio,
+              ),
             Obx(() {
               final name = gFFI.userModel.userName.value;
               return ListTile(

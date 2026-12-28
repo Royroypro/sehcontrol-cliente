@@ -28,7 +28,7 @@ Confirmado en la práctica:
 - **Sin audio, a propósito** — el plan original (sección 2.4) ya pedía audio desactivado
   para el MVP. No implementado, evaluar como fase aparte si hace falta más adelante
   (requeriría códec AAC, que hoy no existe en el pipeline, y una segunda pista `m=audio`
-  en el SDP).
+  en el SDP). Los teléfonos ya pueden enviar su sonido: ver `SCREENCAM_ANDROID.md`.
 - **Sin conflicto observado** al conectar una sesión de control remoto mientras ScreenCam
   está transmitiendo, pese a que ambos abren su propio capturador DXGI por separado (la
   simplificación de Fase 1 descrita en la sección 3.4 de este documento — captura

@@ -62,6 +62,9 @@ const RTCP_INTERVAL: Duration = Duration::from_secs(5);
 /// SDP media-level control attribute, and therefore the suffix an NVR appends
 /// to the Content-Base when it issues SETUP.
 const TRACK_CONTROL: &str = "trackID=0";
+const AUDIO_TRACK_CONTROL: &str = "trackID=1";
+/// Packets of 20 ms. The sound waits while a large picture is being written.
+const TCP_AUDIO_QUEUE_CAPACITY: usize = 50;
 
 pub(super) struct RtpAccessUnit {
     packets: Vec<Vec<u8>>,
@@ -98,9 +101,41 @@ enum Transport {
     },
 }
 
+impl Transport {
+    fn send_rtcp(&self, packet: &[u8]) -> io::Result<()> {
+        match self {
+            Transport::Udp { rtcp_socket, .. } => rtcp_socket.send(packet).map(|_| ()),
+            Transport::Tcp {
+                stream,
+                rtcp_channel,
+                ..
+            } => {
+                let len = u16::try_from(packet.len()).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "RTCP packet exceeds RTSP interleaved frame limit",
+                    )
+                })?;
+                let len = len.to_be_bytes();
+                let header = [b'$', *rtcp_channel, len[0], len[1]];
+                let mut stream = stream.lock().map_err(|_| {
+                    io::Error::new(io::ErrorKind::Other, "RTSP stream lock poisoned")
+                })?;
+                stream.write_all(&header)?;
+                stream.write_all(packet)
+            }
+        }
+    }
+}
+
 pub struct Session {
     pub id: String,
     transport: Transport,
+    /// Set once the client asks for the sound too.
+    audio: Mutex<Option<Arc<Transport>>>,
+    /// Whether packets go out. A stream with sound waits for PLAY, so that none
+    /// lands between the two SETUPs. One without goes out from its only SETUP.
+    playing: AtomicBool,
     shutdown_stream: Arc<TcpStream>,
     epoch: u64,
     closed: AtomicBool,
@@ -125,6 +160,9 @@ impl Session {
                 "RTP access unit epoch does not match RTSP session",
             ));
         }
+        if !self.playing.load(Ordering::Acquire) {
+            return Ok(());
+        }
 
         match &self.transport {
             Transport::Udp { rtp_socket, .. } => {
@@ -133,6 +171,30 @@ impl Session {
             Transport::Tcp { sender, .. } => sender
                 .try_send(WriterMessage::AccessUnit { epoch, access_unit })
                 .map_err(map_tcp_queue_error),
+        }
+    }
+
+    /// Best-effort: a lost packet of sound is no reason to end the picture.
+    pub(super) fn dispatch_audio(&self, epoch: u64, packet: Arc<RtpAccessUnit>) {
+        if epoch != self.epoch
+            || self.closed.load(Ordering::Acquire)
+            || !self.playing.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let Some(audio) = self.audio.lock().unwrap().clone() else {
+            return;
+        };
+        match &*audio {
+            Transport::Udp { rtp_socket, .. } => {
+                send_udp_access_unit(&packet, |packet| rtp_socket.send(packet)).ok();
+            }
+            Transport::Tcp { sender, .. } => {
+                let access_unit = packet;
+                sender
+                    .try_send(WriterMessage::AccessUnit { epoch, access_unit })
+                    .ok();
+            }
         }
     }
 
@@ -146,28 +208,7 @@ impl Session {
                 "RTSP session is closed",
             ));
         }
-        match &self.transport {
-            Transport::Udp { rtcp_socket, .. } => rtcp_socket.send(packet).map(|_| ()),
-            Transport::Tcp {
-                stream,
-                rtcp_channel,
-                ..
-            } => {
-                let len = u16::try_from(packet.len()).map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "RTCP packet exceeds RTSP interleaved frame limit",
-                    )
-                })?;
-                let len = len.to_be_bytes();
-                let header = [b'$', *rtcp_channel, len[0], len[1]];
-                let mut stream = stream.lock().map_err(|_| {
-                    io::Error::new(io::ErrorKind::Other, "RTSP stream lock poisoned")
-                })?;
-                stream.write_all(&header)?;
-                stream.write_all(packet)
-            }
-        }
+        self.transport.send_rtcp(packet)
     }
 
     /// Forces the client to reconnect and issue a fresh DESCRIBE/SETUP after
@@ -457,6 +498,10 @@ fn start_rtcp_reporter(state: Weak<SharedState>) {
             };
             let sessions = state.sessions.lock().unwrap().clone();
             for session in sessions {
+                if !session.playing.load(Ordering::Acquire) {
+                    continue;
+                }
+                report_audio(&state, &session);
                 let Some(snapshot) = state.rtp_stats.snapshot_for_epoch(session.epoch()) else {
                     continue;
                 };
@@ -475,6 +520,19 @@ fn start_rtcp_reporter(state: Weak<SharedState>) {
             }
         })
         .ok();
+}
+
+/// What lets a client play the sound in time with the picture.
+fn report_audio(state: &SharedState, session: &Session) {
+    let Some(audio) = session.audio.lock().unwrap().clone() else {
+        return;
+    };
+    let snapshot = state.audio_stats.snapshot_for_epoch(session.epoch());
+    if let Some(snapshot) = snapshot.filter(|snapshot| snapshot.ntp != 0) {
+        audio
+            .send_rtcp(&rtp::build_sender_report(&snapshot, RTCP_CNAME))
+            .ok();
+    }
 }
 
 /// Canonical name carried in the RTCP SDES item. Constant on purpose: it only
@@ -622,9 +680,62 @@ fn handle_connection_inner(
                     }
                 }
             }
+            "SETUP" if names_track(&req.uri, AUDIO_TRACK_CONTROL) => {
+                let transport_hdr = req.headers.get("transport").cloned().unwrap_or_default();
+                if !state.has_audio.load(Ordering::SeqCst) {
+                    write_response(&write_half, "404 Not Found", &cseq, &[], None)?;
+                    continue;
+                }
+                // The sound belongs to the session of the picture, which every
+                // client sets up first: that is the order of the description.
+                let Some(session) = registered_sessions.last().cloned() else {
+                    let status = "455 Method Not Valid in This State";
+                    write_response(&write_half, status, &cseq, &[], None)?;
+                    continue;
+                };
+                match setup_transport(
+                    &transport_hdr,
+                    peer_addr,
+                    &write_half,
+                    (2, 3),
+                    TCP_AUDIO_QUEUE_CAPACITY,
+                ) {
+                    Ok((transport, resp_transport_hdr, writer_start)) => {
+                        *session.audio.lock().unwrap() = Some(Arc::new(transport));
+                        let session_hdr = format!("{};timeout={SESSION_TIMEOUT_SECS}", session.id);
+                        write_response(
+                            &write_half,
+                            "200 OK",
+                            &cseq,
+                            &[
+                                ("Transport", &resp_transport_hdr),
+                                ("Session", &session_hdr),
+                            ],
+                            None,
+                        )?;
+                        if let Some(writer_start) = writer_start {
+                            start_tcp_writer(
+                                writer_start,
+                                Arc::downgrade(&session),
+                                Arc::downgrade(&state),
+                            )?;
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[screencam] SETUP of the sound failed: {e:?}");
+                        write_response(&write_half, "461 Unsupported Transport", &cseq, &[], None)?;
+                    }
+                }
+            }
             "SETUP" => {
                 let transport_hdr = req.headers.get("transport").cloned().unwrap_or_default();
-                match setup_transport(&transport_hdr, peer_addr, &write_half) {
+                match setup_transport(
+                    &transport_hdr,
+                    peer_addr,
+                    &write_half,
+                    (0, 1),
+                    TCP_ACCESS_UNIT_QUEUE_CAPACITY,
+                ) {
                     Ok((transport, resp_transport_hdr, writer_start)) => {
                         let id = session_id
                             .get_or_insert_with(|| {
@@ -650,6 +761,8 @@ fn handle_connection_inner(
                         let registered_session = Arc::new(Session {
                             id: id.clone(),
                             transport,
+                            audio: Mutex::new(None),
+                            playing: AtomicBool::new(!state.has_audio.load(Ordering::SeqCst)),
                             shutdown_stream: shutdown_stream.clone(),
                             epoch: current_epoch,
                             closed: AtomicBool::new(false),
@@ -705,23 +818,35 @@ fn handle_connection_inner(
                 // Declared before `headers`, which borrows it: locals drop in
                 // reverse order, so the other way round leaves the header list
                 // outliving the string it points at.
-                let rtp_info = registered_sessions
-                    .last()
-                    .and_then(|session| state.rtp_stats.snapshot_for_epoch(session.epoch()))
-                    .map(|snapshot| {
-                        format!(
-                            "url={};seq={};rtptime={}",
-                            track_url_for(&req.uri, peer_addr, rtsp_port),
-                            snapshot.next_seq,
-                            snapshot.timestamp_90k,
-                        )
-                    });
+                let session = registered_sessions.last();
+                let track_info = |track: &str, stats: &rtp::RtpStreamStats| {
+                    let snapshot = stats.snapshot_for_epoch(session?.epoch())?;
+                    Some(format!(
+                        "url={};seq={};rtptime={}",
+                        track_url_for(&req.uri, peer_addr, rtsp_port, track),
+                        snapshot.next_seq,
+                        snapshot.timestamp_90k,
+                    ))
+                };
+                let mut rtp_info = track_info(TRACK_CONTROL, &state.rtp_stats);
+                if session.map_or(false, |session| session.audio.lock().unwrap().is_some()) {
+                    if let (Some(info), Some(audio)) = (
+                        rtp_info.as_mut(),
+                        track_info(AUDIO_TRACK_CONTROL, &state.audio_stats),
+                    ) {
+                        info.push(',');
+                        info.push_str(&audio);
+                    }
+                }
                 let mut headers: Vec<(&str, &str)> =
                     vec![("Session", id.as_str()), ("Range", "npt=0.000-")];
                 if let Some(rtp_info) = rtp_info.as_deref() {
                     headers.push(("RTP-Info", rtp_info));
                 }
                 write_response(&write_half, "200 OK", &cseq, &headers, None)?;
+                if let Some(session) = session {
+                    session.playing.store(true, Ordering::Release);
+                }
             }
             // Both are keep-alive pings in practice. SET_PARAMETER is the one
             // most NVR firmwares reach for — answering 501 to it, as this
@@ -763,6 +888,8 @@ fn setup_transport(
     transport_hdr: &str,
     peer_addr: SocketAddr,
     write_half: &Arc<Mutex<TcpStream>>,
+    default_channels: (u8, u8),
+    queue_capacity: usize,
 ) -> ResultType<(Transport, String, Option<TcpWriterStart>)> {
     if transport_hdr.contains("TCP") || transport_hdr.contains("interleaved") {
         // TCP interleaved: RTP and RTCP share this same connection. Echo back
@@ -771,8 +898,8 @@ fn setup_transport(
         // than it requested will route our RTP to a track it isn't decoding.
         let (rtp_channel, rtcp_channel) = extract_param(transport_hdr, "interleaved=")
             .and_then(|range| parse_channel_range(&range))
-            .unwrap_or((0, 1));
-        let (sender, receiver) = mpsc::sync_channel(TCP_ACCESS_UNIT_QUEUE_CAPACITY);
+            .unwrap_or(default_channels);
+        let (sender, receiver) = mpsc::sync_channel(queue_capacity);
         let transport = Transport::Tcp {
             sender,
             stream: write_half.clone(),
@@ -966,11 +1093,15 @@ fn content_base_for(uri: &str, peer_addr: SocketAddr, rtsp_port: u16) -> String 
     }
 }
 
-fn track_url_for(uri: &str, peer_addr: SocketAddr, rtsp_port: u16) -> String {
-    format!(
-        "{}{TRACK_CONTROL}",
-        content_base_for(uri, peer_addr, rtsp_port)
-    )
+fn track_url_for(uri: &str, peer_addr: SocketAddr, rtsp_port: u16, track: &str) -> String {
+    format!("{}{track}", content_base_for(uri, peer_addr, rtsp_port))
+}
+
+fn names_track(uri: &str, track: &str) -> bool {
+    uri.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .map_or(false, |last| last.eq_ignore_ascii_case(track))
 }
 
 fn build_sdp(state: &SharedState, peer_addr: SocketAddr) -> Option<(u64, String)> {
@@ -1000,6 +1131,16 @@ fn build_sdp_for_ip(state: &SharedState, local_ip: &str) -> Option<(u64, String)
     let sps_b64 = base64_encode(&sps);
     let pps_b64 = base64_encode(&pps);
 
+    let audio = if state.has_audio.load(Ordering::SeqCst) {
+        format!(
+            "m=audio 0 RTP/AVP 8\r\n\
+             a=rtpmap:8 PCMA/8000\r\n\
+             a=control:{AUDIO_TRACK_CONTROL}\r\n"
+        )
+    } else {
+        String::new()
+    };
+
     Some((
         epoch,
         format!(
@@ -1015,7 +1156,8 @@ fn build_sdp_for_ip(state: &SharedState, local_ip: &str) -> Option<(u64, String)
          m=video 0 RTP/AVP 96\r\n\
          a=rtpmap:96 H264/90000\r\n\
          a=fmtp:96 packetization-mode=1;profile-level-id={plid};sprop-parameter-sets={sps},{pps}\r\n\
-         a=control:{track}\r\n",
+         a=control:{track}\r\n\
+         {audio}",
         ip = local_ip,
         track = TRACK_CONTROL,
         plid = profile_level_id,
@@ -1089,6 +1231,8 @@ mod tests {
                 stream: write_stream.clone(),
                 rtcp_channel: 1,
             },
+            audio: Mutex::new(None),
+            playing: AtomicBool::new(true),
             shutdown_stream: Arc::new(server.try_clone().unwrap()),
             epoch: 0,
             closed: AtomicBool::new(false),
@@ -1330,6 +1474,127 @@ mod tests {
         assert!(sdp.contains("a=range:npt=0-\r\n"), "live source range");
     }
 
+    fn ready_state(has_audio: bool) -> Arc<SharedState> {
+        let state = Arc::new(SharedState::new());
+        state.has_audio.store(has_audio, Ordering::SeqCst);
+        assert!(state.set_stream_dimensions(0, 1280, 720));
+        assert!(state.apply_stream_access_unit(
+            0,
+            &[&[0x67, 0x42, 0xc0, 0x1e], &[0x68, 0xee], &[0x65, 0x88]]
+        ));
+        state.rtp_stats.begin_epoch(0, 1, 100);
+        state.audio_stats.begin_epoch(0, 2, 200);
+        state
+    }
+
+    fn connect(state: &Arc<SharedState>) -> BufReader<TcpStream> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let state = state.clone();
+        thread::spawn(move || handle_connection(server, 8554, state));
+        BufReader::new(client)
+    }
+
+    /// The whole answer, which must not have anything in front.
+    fn ask(client: &mut BufReader<TcpStream>, method: &str, track: &str, transport: &str) -> String {
+        let request = format!(
+            "{method} rtsp://127.0.0.1:8554/live/main{track} RTSP/1.0\r\nCSeq: 1\r\n\
+             Transport: {transport}\r\n\r\n"
+        );
+        client.get_mut().write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        while !answer.ends_with("\r\n\r\n") {
+            assert!(client.read_line(&mut answer).unwrap() > 0);
+        }
+        assert!(answer.starts_with("RTSP/1.0 "), "got: {answer}");
+        if let Some((_, length)) = answer.split_once("Content-Length: ") {
+            let length = length.lines().next().unwrap().parse().unwrap();
+            let mut body = vec![0; length];
+            client.read_exact(&mut body).unwrap();
+            answer.push_str(std::str::from_utf8(&body).unwrap());
+        }
+        answer
+    }
+
+    #[test]
+    fn a_client_receives_picture_and_sound_once_it_plays() {
+        let state = ready_state(true);
+        let mut client = connect(&state);
+        let sdp = ask(&mut client, "DESCRIBE", "", "");
+        assert!(sdp.ends_with(
+            "a=control:trackID=0\r\n\
+             m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=control:trackID=1\r\n"
+        ));
+
+        let early = ask(&mut client, "SETUP", "/trackID=1", "RTP/AVP/TCP");
+        assert!(early.starts_with("RTSP/1.0 455"), "got: {early}");
+        let picture = ask(&mut client, "SETUP", "/trackID=0", "RTP/AVP/TCP;interleaved=0-1");
+        assert!(picture.contains("interleaved=0-1"));
+        let session = state.sessions.lock().unwrap()[0].clone();
+        // Already streaming, but not to a client that is still setting up.
+        session.dispatch_access_unit(0, access_unit(&[b"early"])).unwrap();
+        let sound = ask(&mut client, "SETUP", "/trackID=1", "RTP/AVP/TCP;interleaved=2-3");
+        assert!(sound.contains("interleaved=2-3"));
+        assert!(sound.contains(&format!("Session: {};", session.id)));
+        assert_eq!(state.sessions.lock().unwrap().len(), 1, "one session");
+
+        let play = ask(&mut client, "PLAY", "", "");
+        assert!(play.contains(
+            "/trackID=0;seq=100;rtptime=0,url=rtsp://127.0.0.1:8554/live/main/trackID=1;seq=200;"
+        ), "got: {play}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.playing.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+
+        session.dispatch_access_unit(0, access_unit(&[b"picture"])).unwrap();
+        session.dispatch_audio(0, access_unit(&[b"sound"]));
+        session.dispatch_audio(1, access_unit(&[b"of another stream"]));
+        let mut received = vec![0; 4 + 7 + 4 + 5];
+        client.read_exact(&mut received).unwrap();
+        let (picture, sound) = (b"$\x00\x00\x07picture", b"$\x02\x00\x05sound");
+        assert!(
+            received == [&picture[..], &sound[..]].concat()
+                || received == [&sound[..], &picture[..]].concat(),
+            "got: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_full_queue_of_sound_does_not_end_the_session() {
+        let (session, _peer, _receiver, stream) = tcp_session("slow");
+        let (sender, _sound) = mpsc::sync_channel(1);
+        *session.audio.lock().unwrap() = Some(Arc::new(Transport::Tcp {
+            sender,
+            stream,
+            rtcp_channel: 3,
+        }));
+        for _ in 0..5 {
+            session.dispatch_audio(0, access_unit(&[b"sound"]));
+        }
+        assert!(!session.closed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn without_sound_nothing_changes_for_a_client() {
+        let state = ready_state(false);
+        let mut client = connect(&state);
+        let sdp = ask(&mut client, "DESCRIBE", "", "");
+        assert!(!sdp.contains("m=audio") && sdp.ends_with("a=control:trackID=0\r\n"));
+        let answer = ask(&mut client, "SETUP", "/trackID=1", "RTP/AVP/TCP");
+        assert!(answer.starts_with("RTSP/1.0 404"), "got: {answer}");
+        ask(&mut client, "SETUP", "/trackID=0", "RTP/AVP/TCP;interleaved=0-1");
+        let session = state.sessions.lock().unwrap()[0].clone();
+        assert!(session.playing.load(Ordering::Acquire));
+        let play = ask(&mut client, "PLAY", "", "");
+        assert!(play.contains("/trackID=0;seq=100;rtptime=0\r\n"), "got: {play}");
+    }
+
     #[test]
     fn content_base_echoes_an_absolute_request_uri_so_nat_survives() {
         let peer = "203.0.113.9:5000".parse().unwrap();
@@ -1346,7 +1611,7 @@ mod tests {
             "rtsp://public.example/live/main/"
         );
         assert_eq!(
-            track_url_for("rtsp://public.example/live/main", peer, 554),
+            track_url_for("rtsp://public.example/live/main", peer, 554, TRACK_CONTROL),
             format!("rtsp://public.example/live/main/{TRACK_CONTROL}")
         );
     }
