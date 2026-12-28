@@ -118,6 +118,51 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # ScreenCam solo compila en Windows, asi que sus pruebas solo pueden correr
+  # aqui. En un job aparte para no alargar el instalador.
+  screencam-tests:
+    needs: [bridge, vcpkg]
+    runs-on: windows-2022
+    env:
+      VCPKG_ROOT: C:/vcpkg-ci
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+          path: ./
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: vcpkg-installed
+          path: C:/vcpkg-ci/installed/x64-windows-static
+
+      - name: Drop settings of the development PC
+        shell: bash
+        run: sed -i '/^\[target.aarch64-linux-android\]/,$d' .cargo/config.toml
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: sehcontrol-windows-screencam-tests
+          cache-on-failure: true
+
+      # "screen" cubre screen_cam, screencam_policy y screen_cam_heartbeat_tests.
+      - name: Test ScreenCam
+        shell: cmd
+        run: cargo test --lib --features flutter,hwcodec,vram,screencam screen
+
   installer:
     needs: [bridge, vcpkg]
     runs-on: windows-2022
