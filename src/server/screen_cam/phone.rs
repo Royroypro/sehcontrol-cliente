@@ -17,6 +17,9 @@ pub(super) const DEFAULT_ONVIF_PORT: u16 = 8000;
 pub(super) const FIRST_ALLOWED_PORT: u16 = 1024;
 
 const PERMISSION_REQUIRED: &str = "permission_required";
+/// Checks, one per `POLICY_CACHE_TTL`, before an authorized capture that does
+/// not start is reported.
+const REFUSALS_BEFORE_ERROR: u32 = 5;
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -184,6 +187,7 @@ pub(super) fn capture_loop(
     android::set_interval(spf * 9 / 10);
     let _lease = CaptureLease;
     let mut permission_reported = false;
+    let mut refusals = 0;
     loop {
         if !is_enabled() {
             return Ok(CaptureExit::Disabled);
@@ -198,6 +202,17 @@ pub(super) fn capture_loop(
             log::warn!("[screencam] waiting for the screen capture permission");
             set_status(PERMISSION_REQUIRED);
             set_last_error("screen_permission_required");
+        }
+        if source.permission {
+            refusals += 1;
+            if refusals == 1 {
+                // Whatever was wrong before is not what is wrong now.
+                set_last_error("");
+            } else if refusals == REFUSALS_BEFORE_ERROR {
+                log::error!("[screencam] allowed to capture, but the capture does not start");
+                set_status("error");
+                set_last_error("screen_capture_not_started");
+            }
         }
         std::thread::sleep(POLICY_CACHE_TTL);
     }
