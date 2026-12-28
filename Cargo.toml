@@ -162,7 +162,7 @@ impersonate_system = { git = "https://github.com/rustdesk-org/impersonate-system
 shared_memory = "0.12"
 tauri-winrt-notification = "0.1"
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
 # Sehcontrol ScreenCam Preview (Entrega C1): MPEG-TS over SRT to MediaMTX.
 # Pure Rust on purpose — no libsrt, no OpenSSL, no extra DLL to package, so
 # build.py stays untouched. Pinned exactly: 0.4.4 is the version verified

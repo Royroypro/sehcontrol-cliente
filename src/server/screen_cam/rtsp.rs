@@ -566,7 +566,7 @@ fn handle_connection_inner(
         if matches!(req.method.as_str(), "DESCRIBE" | "SETUP" | "PLAY" | "PAUSE") {
             let creds = auth::credentials();
             let authorization = req.headers.get("authorization").map(|s| s.as_str());
-            if creds.is_set() && !challenge.verify(&creds, &req.method, authorization) {
+            if auth::required(&creds) && !challenge.verify(&creds, &req.method, authorization) {
                 // A missing header is just the normal first half of the 401
                 // handshake, not a failure worth surfacing — only a header
                 // that was actually sent and didn't check out is.

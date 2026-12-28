@@ -66,7 +66,7 @@ mod ui_session_interface;
 mod hbbs_http;
 
 #[cfg_attr(
-    not(all(windows, feature = "screencam")),
+    not(all(any(windows, target_os = "android"), feature = "screencam")),
     allow(dead_code)
 )]
 mod screencam_policy;

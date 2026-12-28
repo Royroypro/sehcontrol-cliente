@@ -1,0 +1,336 @@
+//! ScreenCam on a phone: the capture side.
+//!
+//! Everything after the encoder (RTP, RTSP, ONVIF, credentials) is the same as
+//! on a PC. What changes is where the picture comes from: Android captures it
+//! in MainService, which shares it with remote control, and the phone turns
+//! while a recorder expects a camera of constant size.
+//!
+//! Nothing is sent unless the panel ordered it and issued credentials: a phone
+//! joins networks nobody here controls. See [`block_reason`].
+
+use super::*;
+use scrap::letterbox::Letterbox;
+
+/// Ports below 1024 are not available to an Android app.
+pub(super) const DEFAULT_RTSP_PORT: u16 = 8554;
+pub(super) const DEFAULT_ONVIF_PORT: u16 = 8000;
+pub(super) const FIRST_ALLOWED_PORT: u16 = 1024;
+
+const PERMISSION_REQUIRED: &str = "permission_required";
+const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Why the phone must not transmit, or `None` when it may.
+///
+/// The opposite default of a PC, where a missing policy means "go on".
+pub(super) fn block_reason(
+    licensed: &str,
+    desired_state: &str,
+    user: &str,
+    password: &str,
+) -> Option<&'static str> {
+    if licensed != "Y" || desired_state != "running" {
+        Some("")
+    } else if user.is_empty() || password.is_empty() {
+        Some("missing_credentials")
+    } else {
+        None
+    }
+}
+
+/// Reads the stored policy. `Some("")` is an ordinary "off".
+pub(super) fn current_block_reason() -> Option<&'static str> {
+    use hbb_common::config::LocalConfig;
+    let read = LocalConfig::get_option_from_file;
+    block_reason(
+        &read(LICENSED_OPTION_KEY),
+        &read(DESIRED_STATE_OPTION_KEY),
+        &read(auth::USER_OPTION_KEY),
+        &read(auth::PASS_OPTION_KEY),
+    )
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SourceState {
+    permission: bool,
+    capturing: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct PhoneEncoder {
+    name: String,
+    width: usize,
+    height: usize,
+}
+
+/// The few calls that reach Android.
+#[cfg(target_os = "android")]
+mod android {
+    use super::*;
+    pub use scrap::android::ffi::take_screencam_frame as take_frame;
+    pub use scrap::frame_tap::TapFrame;
+    use scrap::android::{call_main_service_get_by_name, call_main_service_set_by_name};
+
+    pub fn state() -> SourceState {
+        call_main_service_get_by_name("screencam_state")
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn encoder() -> Option<PhoneEncoder> {
+        let json = call_main_service_get_by_name("screencam_encoder").ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    /// Safe to repeat: it does nothing while already capturing.
+    pub fn start() {
+        if let Err(e) = call_main_service_set_by_name("screencam_start", None, None) {
+            log::debug!("[screencam] could not start the phone capture: {e}");
+        }
+    }
+
+    pub fn stop() {
+        scrap::android::ffi::set_screencam_interval(None);
+        if let Err(e) = call_main_service_set_by_name("screencam_stop", None, None) {
+            log::debug!("[screencam] could not stop the phone capture: {e}");
+        }
+    }
+
+    pub fn set_interval(interval: Duration) {
+        scrap::android::ffi::set_screencam_interval(Some(interval));
+    }
+}
+
+/// Lets the rest of this file be compiled and tested away from a phone.
+#[cfg(not(target_os = "android"))]
+mod android {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct TapFrame {
+        pub data: Vec<u8>,
+        pub width: usize,
+        pub height: usize,
+        pub stride: usize,
+    }
+    pub fn take_frame(_: &mut TapFrame) -> bool {
+        false
+    }
+    pub fn state() -> SourceState {
+        SourceState::default()
+    }
+    pub fn encoder() -> Option<PhoneEncoder> {
+        None
+    }
+    pub fn start() {}
+    pub fn stop() {}
+    pub fn set_interval(_: Duration) {}
+}
+
+/// Releases the capture however the loop ends.
+struct CaptureLease;
+
+impl Drop for CaptureLease {
+    fn drop(&mut self) {
+        android::stop();
+    }
+}
+
+fn open_encoder(best: &PhoneEncoder, cfg: &ScreenCamConfig) -> ResultType<(Encoder, usize, usize)> {
+    let mut sizes = vec![(best.width, best.height)];
+    if best.width > 1280 {
+        // Some encoders advertise a size they then refuse.
+        sizes.push((1280, 720));
+    }
+    let mut last_error = anyhow!("no image size to try");
+    for (width, height) in sizes {
+        let encoder_cfg = EncoderCfg::HWRAM(HwRamEncoderConfig {
+            name: "h264_mediacodec".to_owned(),
+            mc_name: Some(best.name.clone()),
+            width,
+            height,
+            quality: cfg.quality,
+            keyframe_interval: Some((cfg.fps as usize * 2).max(1)),
+        });
+        match Encoder::new(encoder_cfg, false) {
+            Ok(encoder) => return Ok((encoder, width, height)),
+            Err(e) => {
+                log::warn!("[screencam] {} refused {width}x{height}: {e}", best.name);
+                last_error = e;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+pub(super) fn capture_loop(
+    mut cfg: ScreenCamConfig,
+    state: Arc<SharedState>,
+) -> ResultType<CaptureExit> {
+    set_status("starting");
+    let Some(best) = android::encoder() else {
+        return Err(anyhow!(
+            "no_h264_encoder: the phone reports no hardware H.264 encoder"
+        ));
+    };
+
+    let running_transmission = transmission_policy();
+    running_transmission.apply_to(&mut cfg);
+    let spf = Duration::from_secs_f64(1.0 / cfg.fps.max(1) as f64);
+
+    // Slightly under one frame, so that timer jitter does not halve the rate.
+    android::set_interval(spf * 9 / 10);
+    let _lease = CaptureLease;
+    let mut permission_reported = false;
+    loop {
+        if !is_enabled() {
+            return Ok(CaptureExit::Disabled);
+        }
+        android::start();
+        let source = android::state();
+        if source.capturing {
+            break;
+        }
+        if !source.permission && !permission_reported {
+            permission_reported = true;
+            log::warn!("[screencam] waiting for the screen capture permission");
+            set_status(PERMISSION_REQUIRED);
+            set_last_error("screen_permission_required");
+        }
+        std::thread::sleep(POLICY_CACHE_TTL);
+    }
+
+    let (mut encoder, width, height) = open_encoder(&best, &cfg)?;
+    let format = encoder.yuvfmt();
+    let mut image = Letterbox::new(width, height);
+
+    let displays = display::phone_screen(width, height)?;
+    let (update, generation) = state.apply_display_inventory(&displays);
+    let stream_epoch = state.stream_epoch();
+    if !state.set_stream_dimensions(stream_epoch, width, height)
+        || !state.activate_display_for_generation(generation, &update.resolution)
+    {
+        return Ok(CaptureExit::Reconfigure);
+    }
+
+    set_encoder_status(&best.name);
+    set_applied_encoding(&cfg);
+    set_rtsp_port(cfg.rtsp_port);
+    set_status("running");
+    set_last_error("");
+    log::info!(
+        "[screencam] phone screen at {width}x{height}, {} fps, quality {}, encoder {}",
+        cfg.fps,
+        cfg.quality,
+        best.name
+    );
+
+    let mut payloader = rtp::H264Payloader::new();
+    state
+        .rtp_stats
+        .begin_epoch(stream_epoch, payloader.ssrc(), payloader.next_seq());
+    let start = Instant::now();
+    let mut frame = android::TapFrame::default();
+    let mut yuv = Vec::new();
+    let mut has_last_yuv = false;
+    let mut last_status: Option<Instant> = None;
+    let mut last_source_check = Instant::now();
+
+    loop {
+        let loop_start = Instant::now();
+        if !is_enabled() {
+            log::info!("[screencam] switched off, stopping capture");
+            return Ok(CaptureExit::Disabled);
+        }
+        if state.reconfigure_generation.load(Ordering::SeqCst) != generation {
+            return Ok(CaptureExit::Reconfigure);
+        }
+        let transmission = transmission_policy();
+        if transmission.needs_new_encoder(&running_transmission) {
+            log::info!("[screencam] fps or quality changed, rebuilding the encoder");
+            return Ok(CaptureExit::Reconfigure);
+        }
+        if last_source_check.elapsed() >= SOURCE_CHECK_INTERVAL {
+            last_source_check = Instant::now();
+            if !android::state().capturing {
+                // Never go on repeating the last picture: the recording would
+                // look fine while showing nothing real.
+                log::warn!("[screencam] Android stopped the screen capture");
+                return Ok(CaptureExit::Reconfigure);
+            }
+        }
+        if last_status.map_or(true, |at| at.elapsed() >= STATUS_INTERVAL) {
+            last_status = Some(Instant::now());
+            let clients = state.sessions.lock().unwrap().len();
+            set_rtsp_clients(clients);
+            // A phone changes network, and the recorder needs the new address.
+            set_local_ip(&detect_local_ip().unwrap_or_default());
+        }
+
+        let changed = android::take_frame(&mut frame);
+        if changed {
+            image.draw(&frame.data, frame.width, frame.height, frame.stride)?;
+            image.to_yuv(&format, &mut yuv)?;
+            has_last_yuv = true;
+        }
+        if changed || should_repeat_last_frame(transmission.motion_only, false, has_last_yuv) {
+            encode_screen_cam_input(
+                &mut encoder,
+                EncodeInput::YUV(&yuv),
+                &state,
+                &mut payloader,
+                stream_epoch,
+                start.elapsed(),
+                RTP_MTU,
+            );
+        }
+        let elapsed = loop_start.elapsed();
+        if elapsed < spf {
+            std::thread::sleep(spf - elapsed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_is_silent_until_the_panel_orders_it_with_credentials() {
+        assert_eq!(block_reason("Y", "running", "seh_1", "secret"), None);
+        for (licensed, desired) in [("", ""), ("Y", ""), ("", "running"), ("N", "running"), ("Y", "stopped")] {
+            assert_eq!(block_reason(licensed, desired, "seh_1", "secret"), Some(""));
+        }
+        assert_eq!(block_reason("Y", "running", "", ""), Some("missing_credentials"));
+        assert_eq!(block_reason("Y", "running", "seh_1", ""), Some("missing_credentials"));
+    }
+
+    #[test]
+    fn the_answers_from_android_are_understood() {
+        let state: SourceState =
+            serde_json::from_str(r#"{"permission":true,"capturing":false}"#).unwrap();
+        assert!(state.permission && !state.capturing);
+        let encoder: PhoneEncoder =
+            serde_json::from_str(r#"{"name":"c2.mtk.avc.encoder","width":1920,"height":1080}"#)
+                .unwrap();
+        assert_eq!((encoder.width, encoder.height), (1920, 1080));
+        assert!(serde_json::from_str::<PhoneEncoder>("").is_err());
+    }
+
+    #[test]
+    fn the_phone_counts_as_one_primary_display() {
+        let inventory = display::phone_screen(1920, 1080).unwrap();
+        let resolution = inventory.resolve(None, true);
+        assert_eq!(resolution.position, Some(0));
+        assert!(!resolution.fallback_active);
+    }
+
+    #[test]
+    fn a_missing_encoder_fails_instead_of_waiting() {
+        let state = Arc::new(SharedState::new());
+        let error = capture_loop(ScreenCamConfig::default(), state).unwrap_err();
+        assert!(error.to_string().starts_with("no_h264_encoder"));
+    }
+}

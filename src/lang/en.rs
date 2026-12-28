@@ -325,5 +325,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ip is blocked by the peer", "Your IP is blocked by the peer"),
         ("gallery_no_permission_tip", "The phone has not allowed access to its files. Turn it on in the app of the phone."),
         ("gallery_error_tip", "Could not read the gallery of the phone"),
+        ("screencam_authorize_tip", "Tap here to authorize recording the screen"),
+        ("screencam_recording_tip", "ScreenCam is sending this screen to the recorder"),
     ].iter().cloned().collect();
 }

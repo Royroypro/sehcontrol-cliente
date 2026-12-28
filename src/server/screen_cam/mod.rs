@@ -22,8 +22,10 @@
 mod auth;
 mod display;
 mod onvif;
-#[cfg(all(windows, feature = "screencam"))]
+#[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
 mod panel_link;
+#[cfg(not(windows))]
+mod phone;
 mod preview;
 mod rtp;
 mod rtsp;
@@ -43,8 +45,12 @@ use hbb_common::{
 use scrap::{
     codec::{Encoder, EncoderCfg},
     hwcodec::{HwRamEncoder, HwRamEncoderConfig},
-    CodecFormat, EncodeInput, TraitCapturer,
+    CodecFormat, EncodeInput,
 };
+#[cfg(windows)]
+use scrap::TraitCapturer;
+#[cfg(not(windows))]
+use phone::capture_loop;
 
 pub(crate) use preview::control::{PreviewControlOutcome, PreviewStartRequest, PreviewStopRequest};
 
@@ -142,14 +148,23 @@ pub struct ScreenCamConfig {
     pub device_uuid: String,
 }
 
+#[cfg(not(target_os = "android"))]
+const DEFAULT_RTSP_PORT: u16 = 554;
+#[cfg(not(target_os = "android"))]
+const DEFAULT_ONVIF_PORT: u16 = 80;
+#[cfg(not(target_os = "android"))]
+const FIRST_ALLOWED_PORT: u16 = 1;
+#[cfg(target_os = "android")]
+use phone::{DEFAULT_ONVIF_PORT, DEFAULT_RTSP_PORT, FIRST_ALLOWED_PORT};
+
 impl Default for ScreenCamConfig {
     fn default() -> Self {
         Self {
             monitor_index: 0,
             fps: 10,
-            rtsp_port: 554,
+            rtsp_port: DEFAULT_RTSP_PORT,
             quality: 0.5,
-            onvif_port: 80,
+            onvif_port: DEFAULT_ONVIF_PORT,
             device_uuid: String::new(),
         }
     }
@@ -188,7 +203,7 @@ fn apply_policy_port(current: &mut u16, raw: &str, label: &str) {
         return;
     }
     match raw.parse::<u16>() {
-        Ok(port) if port > 0 => {
+        Ok(port) if port >= FIRST_ALLOWED_PORT => {
             if *current != port {
                 log::info!("[screencam] {label} port overridden by panel policy: {port}");
                 *current = port;
@@ -658,6 +673,10 @@ pub(crate) fn apply_preview_start(
     local_rustdesk_id: &str,
 ) -> PreviewControlOutcome {
     let session_id = request.session_id.clone();
+    // Not offered on a phone: its video never leaves the local network.
+    if cfg!(target_os = "android") {
+        return PreviewControlOutcome::unavailable(session_id);
+    }
     registered_live_state()
         .map(|state| state.preview_control.start(request, local_rustdesk_id))
         .unwrap_or_else(|| PreviewControlOutcome::unavailable(session_id))
@@ -1110,7 +1129,7 @@ pub fn start(cfg: ScreenCamConfig) {
         // same reason capture is here at all: it must not depend on the UI
         // being open. It owns its own thread and reconnects on its own, so a
         // panel that is unreachable never holds up the capture watchdog below.
-        #[cfg(all(windows, feature = "screencam"))]
+        #[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
         panel_link::start();
 
         const MIN_BACKOFF: Duration = Duration::from_secs(2);
@@ -1127,6 +1146,8 @@ pub fn start(cfg: ScreenCamConfig) {
         loop {
             if !is_enabled() {
                 set_status("disabled");
+                #[cfg(target_os = "android")]
+                set_last_error(phone::current_block_reason().unwrap_or_default());
                 std::thread::sleep(DISABLED_POLL_INTERVAL);
                 continue;
             }
@@ -1272,6 +1293,8 @@ struct PolicyCache {
     panel_controlled: bool,
     locally_disabled: bool,
     transmission: TransmissionPolicy,
+    #[cfg(target_os = "android")]
+    phone_allowed: bool,
 }
 
 /// How the panel wants this machine to transmit. `None` leaves the local
@@ -1336,6 +1359,8 @@ impl Default for PolicyCache {
             panel_controlled: false,
             locally_disabled: false,
             transmission: TransmissionPolicy::default(),
+            #[cfg(target_os = "android")]
+            phone_allowed: false,
         }
     }
 }
@@ -1366,6 +1391,10 @@ fn refresh_policy_cache_if_stale() {
         &LocalConfig::get_option_from_file(screencam_policy::FPS),
         &LocalConfig::get_option_from_file(screencam_policy::QUALITY),
     );
+    #[cfg(target_os = "android")]
+    {
+        cache.phone_allowed = phone::current_block_reason().is_none();
+    }
     cache.fetched_at = Some(Instant::now());
 }
 
@@ -1418,6 +1447,14 @@ const DESIRED_STATE_OPTION_KEY: &str = "screencam-desired-state";
 fn is_enabled() -> bool {
     refresh_policy_cache_if_stale();
     let cache = POLICY_CACHE.lock().unwrap();
+    #[cfg(target_os = "android")]
+    return cache.phone_allowed;
+    #[cfg(not(target_os = "android"))]
+    policy_allows(&cache)
+}
+
+#[cfg(not(target_os = "android"))]
+fn policy_allows(cache: &PolicyCache) -> bool {
     if !cache.licensed || cache.desired_state_stopped {
         return false;
     }
@@ -1514,6 +1551,7 @@ fn detect_local_ip() -> Option<String> {
     socket.local_addr().ok().map(|a| a.ip().to_string())
 }
 
+#[cfg(windows)]
 fn capture_loop(mut cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<CaptureExit> {
     const TOPOLOGY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -1651,7 +1689,6 @@ fn capture_loop(mut cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
     let mut has_last_yuv = false;
-    const RTP_MTU: usize = 1400; // payload only, well under Ethernet MTU with headroom for IP/UDP/RTP headers
 
     set_status("running");
     set_last_error("");
@@ -1769,6 +1806,9 @@ fn capture_loop(mut cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType
         }
     }
 }
+
+/// Payload only, well under Ethernet MTU with headroom for IP/UDP/RTP headers.
+const RTP_MTU: usize = 1400;
 
 fn should_repeat_last_frame(motion_only: bool, preview_active: bool, has_last_yuv: bool) -> bool {
     has_last_yuv && (!motion_only || preview_active)
@@ -2083,6 +2123,9 @@ fn hardware_h264_support() -> HardwareSupport {
     // Un sondeo que corrio deja siempre decodificadores, aunque no encuentre
     // un solo encoder. Sin ninguna entrada, lo mas probable es que todavia no
     // haya corrido, y afirmar que el equipo no sirve seria precipitado.
+    #[cfg(target_os = "android")]
+    let probed = !config.ram_decode.is_empty();
+    #[cfg(not(target_os = "android"))]
     let probed = HwCodecConfig::already_set() || !config.ram_decode.is_empty();
     if !probed {
         return HardwareSupport::Unknown;

@@ -870,5 +870,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Copy to PC", "Copiar al PC"),
         ("gallery_no_permission_tip", "El teléfono no ha dado permiso para ver sus archivos. Actívalo en la app del teléfono."),
         ("gallery_error_tip", "No se pudo leer la galería del teléfono"),
+        ("screencam_authorize_tip", "Toca aquí para autorizar la grabación de la pantalla"),
+        ("screencam_recording_tip", "ScreenCam está transmitiendo esta pantalla al grabador"),
     ].iter().cloned().collect();
 }

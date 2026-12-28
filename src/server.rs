@@ -77,10 +77,10 @@ pub mod portable_service;
 mod service;
 mod video_qos;
 pub mod video_service;
-// Windows-only for now — Fase 1 was only audited/built against the DXGI
-// capture path (docs/SCREENCAM_PLAN.md). Extending to Linux/macOS capture
-// is future work, not a deliberate exclusion.
-#[cfg(all(windows, feature = "screencam"))]
+// Windows (DXGI) and Android (see screen_cam/phone.rs). Extending to Linux/macOS
+// capture is future work, not a deliberate exclusion.
+#[cfg(all(any(windows, target_os = "android"), feature = "screencam"))]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub mod screen_cam;
 
 #[cfg(all(target_os = "windows", feature = "flutter"))]
@@ -569,6 +569,12 @@ pub fn check_zombie() {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tokio::main]
 pub async fn start_server(_is_server: bool) {
+    #[cfg(all(target_os = "android", feature = "screencam"))]
+    {
+        // Android calls this again whenever it recreates the service.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| screen_cam::start(screen_cam::ScreenCamConfig::load()));
+    }
     crate::RendezvousMediator::start_all().await;
 }
 

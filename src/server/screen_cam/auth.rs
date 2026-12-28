@@ -72,6 +72,12 @@ lazy_static::lazy_static! {
     });
 }
 
+/// A PC without credentials serves the stream openly, as it always did. A phone
+/// joins networks nobody here controls, so there they are mandatory.
+pub fn required(creds: &Credentials) -> bool {
+    cfg!(target_os = "android") || creds.is_set()
+}
+
 pub fn credentials() -> Credentials {
     let mut cache = CRED_CACHE.lock().unwrap();
     let stale = match cache.fetched_at {
@@ -147,6 +153,11 @@ impl Challenge {
     /// `authorization` is the raw `Authorization:` header value, if the client
     /// sent one. Returns false for anything malformed, unknown or mismatched.
     pub fn verify(&self, creds: &Credentials, method: &str, authorization: Option<&str>) -> bool {
+        // Nothing can match credentials that were never issued, not even an
+        // empty user. Matters where they are mandatory.
+        if !creds.is_set() {
+            return false;
+        }
         let Some(header) = authorization else {
             return false;
         };

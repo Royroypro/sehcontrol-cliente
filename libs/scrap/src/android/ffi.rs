@@ -2,7 +2,7 @@ use jni::objects::JByteArray;
 use jni::objects::JByteBuffer;
 use jni::objects::JString;
 use jni::objects::JValue;
-use jni::sys::jboolean;
+use jni::sys::{jboolean, jint};
 use jni::JNIEnv;
 use jni::{
     objects::{GlobalRef, JClass, JObject},
@@ -12,6 +12,7 @@ use jni::{
 
 use hbb_common::{message_proto::MultiClipboards, protobuf::Message};
 use jni::errors::{Error as JniError, Result as JniResult};
+use crate::frame_tap::{FrameTap, TapFrame};
 use lazy_static::lazy_static;
 use serde::Deserialize;
 use std::ops::Not;
@@ -25,6 +26,7 @@ lazy_static! {
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
+    static ref SCREENCAM_TAP: Mutex<FrameTap> = Default::default();
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
@@ -133,6 +135,46 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
             VIDEO_RAW.lock().unwrap().update(data, len);
         }
     }
+}
+
+/// Starts (or stops, with `None`) keeping screen copies for ScreenCam.
+pub fn set_screencam_interval(min_interval: Option<Duration>) {
+    SCREENCAM_TAP.lock().unwrap().set_interval(min_interval);
+}
+
+pub fn take_screencam_frame(out: &mut TapFrame) -> bool {
+    SCREENCAM_TAP.lock().unwrap().take(out)
+}
+
+/// False means "too soon, offer this same image again": see [`FrameTap::offer`].
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onScreenCamFrame(
+    env: JNIEnv,
+    _class: JClass,
+    buffer: JObject,
+    width: jint,
+    height: jint,
+    row_stride: jint,
+) -> jboolean {
+    let jb = JByteBuffer::from(buffer);
+    let (Ok(data), Ok(len)) = (
+        env.get_direct_buffer_address(&jb),
+        env.get_direct_buffer_capacity(&jb),
+    ) else {
+        return 1;
+    };
+    if data.is_null() || width <= 0 || height <= 0 || row_stride <= 0 {
+        return 1;
+    }
+    // Copied inside this call, while MainService still holds the image.
+    let data = unsafe { std::slice::from_raw_parts(data as *const u8, len) };
+    SCREENCAM_TAP.lock().unwrap().offer(
+        data,
+        width as _,
+        height as _,
+        row_stride as _,
+        Instant::now(),
+    ) as jboolean
 }
 
 #[no_mangle]

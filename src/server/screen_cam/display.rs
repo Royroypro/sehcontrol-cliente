@@ -1,10 +1,13 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    io, mem, ptr,
+    io,
 };
+#[cfg(windows)]
+use std::{mem, ptr};
 
 use hbb_common::log;
 use scrap::Display;
+#[cfg(windows)]
 use winapi::{
     shared::minwindef::FALSE,
     um::{
@@ -56,6 +59,7 @@ struct DisplayCandidate<D> {
     display: D,
 }
 
+#[cfg(windows)]
 impl DisplayInventory<Display> {
     pub fn enumerate() -> io::Result<Self> {
         let windows_metadata = enumerate_windows_metadata()?;
@@ -121,6 +125,34 @@ impl DisplayInventory<()> {
             positions_by_id,
         }
     }
+}
+
+/// A phone has a single screen, always the same one. It keeps the id format the
+/// panel already understands.
+#[cfg(not(windows))]
+pub(super) fn phone_screen(width: usize, height: usize) -> io::Result<DisplayInventory<()>> {
+    let display_id = format!("{DISPLAY_ID_PREFIX}1");
+    let mut metadata = HashMap::new();
+    insert_windows_metadata(
+        &mut metadata,
+        &display_id,
+        WindowsDisplayMetadata {
+            name: "Pantalla del telefono".to_owned(),
+            primary: true,
+            attached_to_desktop: true,
+        },
+    )?;
+    build_inventory(
+        vec![DisplayCandidate {
+            display_id,
+            width,
+            height,
+            origin: (0, 0),
+            scrap_online: true,
+            display: (),
+        }],
+        &metadata,
+    )
 }
 
 fn build_inventory_from_enumerator<D, F>(
@@ -596,6 +628,7 @@ fn insert_windows_metadata(
     Ok(())
 }
 
+#[cfg(windows)]
 fn enumerate_windows_metadata() -> io::Result<HashMap<String, WindowsDisplayMetadata>> {
     let mut metadata = HashMap::new();
     let mut adapter_index = 0;
@@ -634,6 +667,7 @@ fn enumerate_windows_metadata() -> io::Result<HashMap<String, WindowsDisplayMeta
     Ok(metadata)
 }
 
+#[cfg(windows)]
 fn active_monitor_names(adapter_name: &[u16; 32]) -> Vec<String> {
     let mut names = Vec::new();
     let mut monitor_index = 0;

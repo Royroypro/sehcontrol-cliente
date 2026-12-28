@@ -104,8 +104,10 @@ class MainService : Service() {
                 }.toString()
             }
             "is_start" -> {
-                isStart.toString()
+                isRemoteStart.toString()
             }
+            "screencam_state" -> screenCamState()
+            "screencam_encoder" -> screenCam.encoder()
             else -> ""
         }
     }
@@ -140,7 +142,7 @@ class MainService : Service() {
                         translate("Share screen")
                     }
                     if (authorized) {
-                        if (!isFileTransfer && !isStart) {
+                        if (!isFileTransfer) {
                             startCapture()
                         }
                         onClientAuthorizedNotification(id, type, username, peerId)
@@ -188,6 +190,8 @@ class MainService : Service() {
                 Log.d(logTag, "from rust:stop_capture")
                 stopCapture()
             }
+            "screencam_start" -> startScreenCam()
+            "screencam_stop" -> stopScreenCam()
             "half_scale" -> {
                 val halfScale = arg1.toBoolean()
                 if (isHalfScale != halfScale) {
@@ -210,11 +214,16 @@ class MainService : Service() {
     companion object {
         private var _isReady = false // media permission ready status
         private var _isStart = false // screen capture start status
+        // The capture is shared. It runs while either of these needs it.
+        private var usedByRemote = false
+        private var usedByScreenCam = false
         private var _isAudioStart = false // audio capture start status
         val isReady: Boolean
             get() = _isReady
         val isStart: Boolean
             get() = _isStart
+        val isRemoteStart: Boolean
+            get() = _isStart && usedByRemote
         val isAudioStart: Boolean
             get() = _isAudioStart
     }
@@ -233,8 +242,16 @@ class MainService : Service() {
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
 
+    // ScreenCam
+    private val screenCam by lazy { ScreenCam(this) }
+    private var projectionRevoked = false
+    private var destroyed = false
+    // Came too soon for ScreenCam. Kept because it may be the final content of
+    // a screen that then stops changing.
+    private var owedImage: Image? = null
+
     // audio
-    private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
+    private val audioRecordHandle = AudioRecordHandle(this, { isRemoteStart }, { isAudioStart })
 
     // notification
     private lateinit var notificationManager: NotificationManager
@@ -262,6 +279,8 @@ class MainService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        screenCam.letSleep()
         checkMediaPermission()
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
@@ -278,6 +297,7 @@ class MainService : Service() {
     }
 
     private var isHalfScale: Boolean? = null;
+    @Synchronized
     private fun updateScreenInfo(orientation: Int) {
         var w: Int
         var h: Int
@@ -322,9 +342,9 @@ class MainService : Service() {
                 SCREEN_INFO.scale = scale
                 SCREEN_INFO.dpi = dpi
                 if (isStart) {
-                    stopCapture()
+                    stopRecording()
                     FFI.refreshScreen()
-                    startCapture()
+                    startRecording()
                 } else {
                     FFI.refreshScreen()
                 }
@@ -360,8 +380,7 @@ class MainService : Service() {
                 getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
             intent.getParcelableExtra<Intent>(EXT_MEDIA_PROJECTION_RES_INTENT)?.let {
-                mediaProjection =
-                    mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it)
+                useProjection(mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it))
                 checkMediaPermission()
                 _isReady = true
             } ?: let {
@@ -402,13 +421,7 @@ class MainService : Service() {
                     setOnImageAvailableListener({ imageReader: ImageReader ->
                         try {
                             // If not call acquireLatestImage, listener will not be called again
-                            imageReader.acquireLatestImage().use { image ->
-                                if (image == null || !isStart) return@setOnImageAvailableListener
-                                val planes = image.planes
-                                val buffer = planes[0].buffer
-                                buffer.rewind()
-                                FFI.onVideoFrameUpdate(buffer)
-                            }
+                            imageReader.acquireLatestImage()?.let { deliver(it) }
                         } catch (ignored: java.lang.Exception) {
                         }
                     }, serviceHandler)
@@ -426,7 +439,153 @@ class MainService : Service() {
         return audioRecordHandle.onVoiceCallClosed(mediaProjection)
     }
 
+    @Synchronized
+    private fun deliver(image: Image) {
+        if (!isStart) {
+            image.close()
+            return
+        }
+        dropOwedImage()
+        if (usedByRemote) {
+            val buffer = image.planes[0].buffer
+            buffer.rewind()
+            FFI.onVideoFrameUpdate(buffer)
+        }
+        if (usedByScreenCam && !offerToScreenCam(image)) {
+            owedImage = image
+            serviceHandler?.postDelayed(retryOwedImage, 40)
+        } else {
+            image.close()
+        }
+    }
+
+    private fun offerToScreenCam(image: Image): Boolean {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        buffer.rewind()
+        return FFI.onScreenCamFrame(buffer, image.width, image.height, plane.rowStride)
+    }
+
+    private val retryOwedImage = Runnable { retryOwed() }
+
+    @Synchronized
+    private fun retryOwed() {
+        val image = owedImage ?: return
+        val taken = try {
+            offerToScreenCam(image)
+        } catch (e: Exception) {
+            true
+        }
+        if (taken) {
+            dropOwedImage()
+        } else {
+            serviceHandler?.postDelayed(retryOwedImage, 40)
+        }
+    }
+
+    private fun dropOwedImage() {
+        serviceHandler?.removeCallbacks(retryOwedImage)
+        owedImage?.close()
+        owedImage = null
+    }
+
+    private fun useProjection(projection: MediaProjection?) {
+        synchronized(this) {
+            if (isStart) stopRecording()
+            virtualDisplay?.release()
+            virtualDisplay = null
+            mediaProjection = projection
+            projectionRevoked = false
+        }
+        projection?.let { granted ->
+            granted.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    onProjectionStopped(granted)
+                }
+            }, Handler(Looper.getMainLooper()))
+        }
+        screenCam.permissionSettled()
+        // Whoever was capturing with the previous permission goes on.
+        if (usedByRemote || usedByScreenCam) startRecording()
+    }
+
+    /** Android took the permission back: a reboot, the user, or the lock screen. */
+    private fun onProjectionStopped(stopped: MediaProjection) {
+        synchronized(this) {
+            if (mediaProjection !== stopped) return
+            Log.w(logTag, "screen capture permission revoked")
+            if (isStart) stopRecording()
+            virtualDisplay?.release()
+            virtualDisplay = null
+            mediaProjection = null
+            projectionRevoked = true
+            _isReady = false
+        }
+        checkMediaPermission()
+    }
+
+    private fun screenCamState(): String = JSONObject().apply {
+        put("permission", mediaProjection != null)
+        put("capturing", isStart && usedByScreenCam)
+    }.toString()
+
+    @Synchronized
+    private fun startScreenCam() {
+        if (destroyed) return
+        if (mediaProjection == null) {
+            screenCam.askForPermission(notificationChannel)
+            return
+        }
+        if (setCaptureUsers(usedByRemote, true)) {
+            screenCam.keepAwake()
+            // Whoever holds the phone must always be able to tell.
+            setTextNotification(null, translate("screencam_recording_tip"))
+        }
+    }
+
+    @Synchronized
+    private fun stopScreenCam() {
+        val wasUsed = usedByScreenCam
+        setCaptureUsers(usedByRemote, false)
+        screenCam.letSleep()
+        if (wasUsed && !destroyed) setTextNotification(null, null)
+    }
+
+    @Synchronized
     fun startCapture(): Boolean {
+        if (mediaProjection == null && projectionRevoked) {
+            requestMediaProjection()
+        }
+        return setCaptureUsers(true, usedByScreenCam)
+    }
+
+    /**
+     * A change restarts the capture: whoever joins needs a first image, which a
+     * still screen would not deliver, and only remote control records audio.
+     */
+    @Synchronized
+    private fun setCaptureUsers(remote: Boolean, screenCam: Boolean): Boolean {
+        val wanted = remote || screenCam
+        if (remote == usedByRemote && screenCam == usedByScreenCam && isStart == wanted) {
+            return true
+        }
+        if (isStart) stopRecording()
+        usedByRemote = remote
+        usedByScreenCam = screenCam
+        // Asked for by the remote side, and only for its own benefit.
+        if (!remote) isHalfScale = null
+        if (!wanted) return true
+        if (startRecording()) return true
+        // Already asked for the permission again: useProjection resumes these.
+        if (!projectionRevoked) {
+            usedByRemote = false
+            usedByScreenCam = false
+        }
+        return false
+    }
+
+    @Synchronized
+    private fun startRecording(): Boolean {
         if (isStart) {
             return true
         }
@@ -445,7 +604,7 @@ class MainService : Service() {
             startRawVideoRecorder(mediaProjection!!)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (usedByRemote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
                 Log.d(logTag, "createAudioRecorder fail")
             } else {
@@ -455,17 +614,24 @@ class MainService : Service() {
         }
         checkMediaPermission()
         _isStart = true
-        FFI.setFrameRawEnable("video",true)
-        MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
+        FFI.setFrameRawEnable("video", usedByRemote)
+        MainActivity.rdClipboardManager?.setCaptureStarted(usedByRemote)
         return true
     }
 
+    /** The last remote session left. ScreenCam may still need the capture. */
     @Synchronized
     fun stopCapture() {
+        setCaptureUsers(false, usedByScreenCam)
+    }
+
+    @Synchronized
+    private fun stopRecording() {
         Log.d(logTag, "Stop Capture")
         FFI.setFrameRawEnable("video",false)
         _isStart = false
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
+        dropOwedImage()
         // release video
         if (reuseVirtualDisplay) {
             // The virtual display video projection can be paused by calling `setSurface(null)`.
@@ -501,8 +667,11 @@ class MainService : Service() {
         Log.d(logTag, "destroy service")
         _isReady = false
         _isAudioStart = false
+        destroyed = true
 
-        stopCapture()
+        setCaptureUsers(false, false)
+        screenCam.letSleep()
+        screenCam.permissionSettled()
 
         if (reuseVirtualDisplay) {
             virtualDisplay?.release()

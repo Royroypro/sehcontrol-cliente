@@ -1256,7 +1256,8 @@ pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     // ScreenCam runs inside the --server process, which can use a different
     // Windows profile (LocalService). Read its screencam-* values through
     // the authenticated main IPC instead of this Flutter process's profile.
-    if key.starts_with("screencam-") {
+    // Android has a single process: there is nobody else to ask.
+    if key.starts_with("screencam-") && !cfg!(target_os = "android") {
         // Nunca se cae al perfil de ESTE proceso para estas claves: seria
         // contradecir el motivo mismo de preguntar por IPC. El daemon corre en
         // otro perfil de Windows, asi que la copia local es de otra epoca y
@@ -1354,7 +1355,19 @@ pub fn main_set_local_option(key: String, value: String) {
         }
     }
 
-    if is_screen_cam_policy {
+    // Android has a single process: ScreenCam reads the same file.
+    #[cfg(target_os = "android")]
+    if key == "access_token" {
+        set_local_option("screencam-panel-token".to_owned(), value.clone());
+    }
+
+    if is_screen_cam_policy && cfg!(target_os = "android") {
+        if crate::screencam_policy::is_valid(&key, &value) {
+            set_local_option(key, value.clone());
+        } else {
+            log::warn!("[screencam] ignoring an invalid value for {key}");
+        }
+    } else if is_screen_cam_policy {
         if let Err(err) = crate::ipc::set_config(&key, value.clone()) {
             log::error!(
                 "[screencam] failed to write {} to daemon via IPC: {}",
