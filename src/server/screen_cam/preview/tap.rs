@@ -1550,11 +1550,15 @@ mod tests {
         // would pair one round's epoch with another round's generation.
         let tap = Arc::new(active_tap(4));
         let stop = Arc::new(AtomicBool::new(false));
+        // On a busy machine the writer could finish before the reader was even
+        // scheduled. A dropped sender also releases the writer.
+        let (reading, first_read) = std::sync::mpsc::channel::<()>();
 
         let writer = {
             let tap = Arc::clone(&tap);
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
+                let _ = first_read.recv();
                 for round in 1..=20_000u64 {
                     tap.invalidate_stream(round * 1000);
                 }
@@ -1582,6 +1586,9 @@ mod tests {
                     );
                     last_generation = snapshot.generation;
                     observed += 1;
+                    if observed == 1 {
+                        let _ = reading.send(());
+                    }
                 }
                 observed
             })
