@@ -369,6 +369,12 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACT_START_SCREENCAM_SERVICE) {
+            destroyed = false
+            createForegroundNotification()
+            if (mediaProjection == null) screenCam.forgetRequest()
+            showScreenCamNotice()
+        }
         if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
             // Stopping does not end this instance while the app is bound to it,
             // and the next start, even after a declined permission, reuses it.
@@ -386,6 +392,7 @@ class MainService : Service() {
                 useProjection(mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it))
                 checkMediaPermission()
                 _isReady = true
+                showScreenCamNotice()
             } ?: let {
                 Log.d(logTag, "getParcelableExtra intent null, invoke requestMediaProjection")
                 requestMediaProjection()
@@ -541,7 +548,13 @@ class MainService : Service() {
         }
         if (setCaptureUsers(usedByRemote, true)) {
             screenCam.keepAwake()
-            // Whoever holds the phone must always be able to tell.
+            showScreenCamNotice()
+        }
+    }
+
+    /** Whoever holds the phone must always be able to tell. */
+    private fun showScreenCamNotice() {
+        if (isStart && usedByScreenCam) {
             setTextNotification(null, translate("screencam_recording_tip"))
         }
     }
@@ -551,6 +564,7 @@ class MainService : Service() {
         val wasUsed = usedByScreenCam
         setCaptureUsers(usedByRemote, false)
         screenCam.letSleep()
+        screenCam.permissionSettled()
         if (wasUsed && !destroyed) setTextNotification(null, null)
     }
 

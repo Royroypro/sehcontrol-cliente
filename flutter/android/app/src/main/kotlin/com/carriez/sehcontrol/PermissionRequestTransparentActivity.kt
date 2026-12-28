@@ -10,6 +10,18 @@ import android.util.Log
 class PermissionRequestTransparentActivity: Activity() {
     private val logTag = "permissionRequest"
 
+    companion object {
+        @Volatile
+        var showing = false
+        @Volatile
+        var declined = false
+    }
+
+    override fun onDestroy() {
+        showing = false
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(logTag, "onCreate PermissionRequestTransparentActivity: intent.action: ${intent.action}")
@@ -19,6 +31,7 @@ class PermissionRequestTransparentActivity: Activity() {
                 val mediaProjectionManager =
                     getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 val intent = mediaProjectionManager.createScreenCaptureIntent()
+                showing = true
                 startActivityForResult(intent, REQ_REQUEST_MEDIA_PROJECTION)
             }
             else -> finish()
@@ -31,6 +44,7 @@ class PermissionRequestTransparentActivity: Activity() {
             if (resultCode == RESULT_OK && data != null) {
                 launchService(data)
             } else {
+                declined = true
                 setResult(RES_FAILED)
             }
         }

@@ -288,3 +288,16 @@ Map<String, String> screenCamDisplayPolicyValues(Map screenCam) {
   }
   return values;
 }
+
+/// Reports each change of the panel's order once. The same policy arrives again
+/// on every reconnection, and must not restart a service stopped by hand.
+class ScreenCamOrderTracker {
+  bool? _last;
+
+  bool? update({required String licensed, required String desiredState}) {
+    final ordered = licensed == 'Y' && desiredState == 'running';
+    if (ordered == _last) return null;
+    _last = ordered;
+    return ordered;
+  }
+}

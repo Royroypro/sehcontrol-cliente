@@ -446,4 +446,27 @@ void main() {
       }
     });
   });
+
+  group('ScreenCam order', () {
+    test('is reported when it changes, not every time it arrives', () {
+      final order = ScreenCamOrderTracker();
+      bool? send(String licensed, String state) =>
+          order.update(licensed: licensed, desiredState: state);
+
+      expect(send('Y', 'running'), isTrue);
+      expect(send('Y', 'running'), isNull);
+      expect(send('Y', 'stopped'), isFalse);
+      expect(send('Y', 'running'), isTrue);
+    });
+
+    test('needs a licence and an explicit order', () {
+      for (final policy in [('', ''), ('N', 'running'), ('', 'running'), ('Y', '')]) {
+        expect(
+          ScreenCamOrderTracker()
+              .update(licensed: policy.$1, desiredState: policy.$2),
+          isFalse,
+        );
+      }
+    });
+  });
 }

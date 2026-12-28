@@ -241,6 +241,21 @@ class MainActivity : FlutterActivity() {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)
                 }
+                "screencam_ordered" -> {
+                    val ordered = call.arguments == true
+                    getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
+                        .edit().putBoolean(KEY_SCREENCAM_ORDERED, ordered).apply()
+                    if (ordered) {
+                        startScreenCamService(this)
+                        // Lets the app stop the service, as when it starts it.
+                        if (mainService == null) {
+                            Intent(activity, MainService::class.java).also {
+                                bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
+                            }
+                        }
+                    }
+                    result.success(true)
+                }
                 GET_START_ON_BOOT_OPT -> {
                     val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
                     result.success(prefs.getBoolean(KEY_START_ON_BOOT_OPT, false))

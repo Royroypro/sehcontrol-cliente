@@ -979,6 +979,25 @@ class UserModel {
     }).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }
+    await _followScreenCamOrder();
+  }
+
+  static final _screenCamOrder = ScreenCamOrderTracker();
+
+  /// On a phone nothing runs until its service does, so an order from the panel
+  /// has to start it. On a PC the service is always there.
+  static Future<void> _followScreenCamOrder() async {
+    if (!isAndroid) return;
+    final change = _screenCamOrder.update(
+      licensed: bind.mainGetLocalOption(key: 'screencam-licensed'),
+      desiredState: bind.mainGetLocalOption(key: 'screencam-desired-state'),
+    );
+    if (change == null) return;
+    try {
+      await gFFI.invokeMethod('screencam_ordered', change);
+    } catch (e) {
+      debugPrint('Failed to follow the ScreenCam order: $e');
+    }
   }
 
   /// Strictly-partial counterpart of [_persistScreenCamPolicyHistory] for the
@@ -991,6 +1010,7 @@ class UserModel {
     for (final entry in screenCamHistoricalPolicyValues(screenCam).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }
+    await _followScreenCamOrder();
   }
 
   static Future<bool> _persistScreenCamDisplayPolicy(Map screenCam) async {
