@@ -262,6 +262,45 @@ void main() {
       );
     });
 
+    test('transmission settings are forwarded only within the contract', () {
+      expect(
+        screenCamHistoricalPolicyValues(
+            {'transmission_mode': 'motion', 'fps': 15, 'quality': 'high'}),
+        {
+          'screencam-transmission-mode': 'motion',
+          'screencam-fps': '15',
+          'screencam-quality': 'high',
+        },
+      );
+      expect(
+        screenCamHistoricalPolicyValues(
+            {'transmission_mode': 'x', 'fps': 60, 'quality': 1}),
+        isEmpty,
+      );
+      expect(
+        screenCamHistoricalPolicyValues(
+            {'transmission_mode': null, 'fps': null, 'quality': null}),
+        {
+          'screencam-transmission-mode': '',
+          'screencam-fps': '',
+          'screencam-quality': '',
+        },
+      );
+    });
+
+    test('an update is applied only by the device it names', () {
+      expect(screenCamUpdateTarget({'rustdesk_id': '111'}, '111'),
+          ScreenCamUpdateTarget.thisDevice);
+      expect(screenCamUpdateTarget({'rustdesk_id': '222'}, '111'),
+          ScreenCamUpdateTarget.otherDevice);
+      expect(
+          screenCamUpdateTarget(
+              {'rustdesk_id': null, 'licensed': false}, '111'),
+          ScreenCamUpdateTarget.account);
+      expect(screenCamUpdateTarget({'licensed': false}, ''),
+          ScreenCamUpdateTarget.account);
+    });
+
     test('port overrides only reach the daemon when they are usable', () {
       expect(
         screenCamHistoricalPolicyValues({'rtsp_port_override': 8554, 'onvif_port_override': 8080}),

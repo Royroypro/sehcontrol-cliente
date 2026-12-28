@@ -559,16 +559,27 @@ class UserModel {
           break;
         case 'screen_cam.update':
           // The event carries the policy block itself and is applied directly,
-          // without re-fetching (docs/SCREENCAM_PLAN.md, Fase 4c) — so no
-          // fetchForceLogin() is triggered here and there is no WS → HTTP → WS
-          // loop to debounce. It may however carry only a subset, so historical
+          // without re-fetching (docs/SCREENCAM_PLAN.md, Fase 4c). Only an
+          // account-wide notice, which names no device, triggers a fetch; that
+          // fetch pushes nothing back, so there is no loop to debounce. It may however carry only a subset, so historical
           // fields go through the strictly-partial persister (an absent field
           // keeps its stored value) and selection/fallback keep going through
           // the display persister that owns them.
           if (data is Map) {
             unawaited(() async {
-              await _persistScreenCamPolicyHistoryPartial(data);
-              await _persistScreenCamDisplayPolicy(data);
+              // Sent to every machine of the account: only act on our own.
+              final ownId = await bind.mainGetMyId();
+              switch (screenCamUpdateTarget(data, ownId)) {
+                case ScreenCamUpdateTarget.thisDevice:
+                  await _persistScreenCamPolicyHistoryPartial(data);
+                  await _persistScreenCamDisplayPolicy(data);
+                  break;
+                case ScreenCamUpdateTarget.otherDevice:
+                  break;
+                case ScreenCamUpdateTarget.account:
+                  await UserModel.fetchForceLogin();
+                  break;
+              }
             }());
           }
           break;
@@ -955,12 +966,16 @@ class UserModel {
         key: 'screencam-rtsp-pass',
         value: rtspPassword is String ? rtspPassword : '');
 
-    // Port overrides follow the same always-write rule: the full V1 block is
-    // authoritative, so an absent port means "no override" and has to clear a
-    // previously issued one rather than leave the device pinned to it.
+    // Port overrides and transmission settings follow the same always-write
+    // rule: the full V1 block is authoritative, so an absent one means "no
+    // override" and has to clear a previously issued one rather than leave the
+    // device pinned to it.
     for (final entry in screenCamHistoricalPolicyValues({
       'rtsp_port_override': screenCam['rtsp_port_override'],
       'onvif_port_override': screenCam['onvif_port_override'],
+      'transmission_mode': screenCam['transmission_mode'],
+      'fps': screenCam['fps'],
+      'quality': screenCam['quality'],
     }).entries) {
       await bind.mainSetLocalOption(key: entry.key, value: entry.value);
     }

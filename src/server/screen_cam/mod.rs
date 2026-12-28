@@ -82,6 +82,7 @@ pub(crate) fn publish_preview_lifecycle_for_test() {
     );
     sink.emit(PreviewPublisherEvent::Started { generation: 1 });
 }
+use crate::screencam_policy;
 use preview::{control::PreviewControl, tap::PreviewTap};
 use rtsp::Session;
 
@@ -1086,6 +1087,10 @@ pub fn start(cfg: ScreenCamConfig) {
         register_and_reconcile_display_policy(&state);
         if let Err(e) = rtsp::start_listener(cfg.rtsp_port, state.clone()) {
             log::error!("[screencam] failed to start RTSP listener, giving up: {e:?}");
+            // The port can be chosen from the panel, so a port that is already
+            // taken has to be visible there and not only in this log.
+            set_status("error");
+            set_last_error(&format!("rtsp_port_unavailable: {}", cfg.rtsp_port));
             *LIVE_STATE.lock().unwrap() = None;
             return;
         }
@@ -1266,6 +1271,57 @@ struct PolicyCache {
     /// this machine, decides whether capture runs. See [`MODE_OPTION_KEY`].
     panel_controlled: bool,
     locally_disabled: bool,
+    transmission: TransmissionPolicy,
+}
+
+/// How the panel wants this machine to transmit. `None` leaves the local
+/// configuration in charge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TransmissionPolicy {
+    motion_only: bool,
+    fps: Option<u32>,
+    quality: Option<f32>,
+}
+
+impl TransmissionPolicy {
+    fn parse(mode: &str, fps: &str, quality: &str) -> Self {
+        Self {
+            // Continuous unless told otherwise: an NVR that stops receiving
+            // frames reports the camera as lost.
+            motion_only: mode == "motion",
+            fps: screencam_policy::parse_fps(fps),
+            quality: screencam_policy::quality_ratio(quality),
+        }
+    }
+
+    fn apply_to(&self, cfg: &mut ScreenCamConfig) {
+        if let Some(fps) = self.fps {
+            cfg.fps = fps;
+        }
+        if let Some(quality) = self.quality {
+            cfg.quality = quality;
+        }
+    }
+
+    /// FPS and quality are fixed when the encoder is created; the mode is not.
+    fn needs_new_encoder(&self, running: &Self) -> bool {
+        self.fps != running.fps || self.quality != running.quality
+    }
+}
+
+fn transmission_policy() -> TransmissionPolicy {
+    refresh_policy_cache_if_stale();
+    POLICY_CACHE.lock().unwrap().transmission
+}
+
+/// For the heartbeat: the mode takes effect without rebuilding anything, so
+/// the policy itself is what is applied.
+pub(crate) fn transmission_mode_name() -> &'static str {
+    if transmission_policy().motion_only {
+        "motion"
+    } else {
+        "continuous"
+    }
 }
 
 impl Default for PolicyCache {
@@ -1279,6 +1335,7 @@ impl Default for PolicyCache {
             supervised: false,
             panel_controlled: false,
             locally_disabled: false,
+            transmission: TransmissionPolicy::default(),
         }
     }
 }
@@ -1304,6 +1361,11 @@ fn refresh_policy_cache_if_stale() {
     cache.supervised = mode == "supervised";
     cache.panel_controlled = mode == "managed" || cache.supervised;
     cache.locally_disabled = LocalConfig::get_option_from_file(ENABLED_OPTION_KEY) == "N";
+    cache.transmission = TransmissionPolicy::parse(
+        &LocalConfig::get_option_from_file(screencam_policy::TRANSMISSION_MODE),
+        &LocalConfig::get_option_from_file(screencam_policy::FPS),
+        &LocalConfig::get_option_from_file(screencam_policy::QUALITY),
+    );
     cache.fetched_at = Some(Instant::now());
 }
 
@@ -1388,6 +1450,9 @@ const RTSP_CLIENTS_OPTION_KEY: &str = "screencam-rtsp-clients";
 /// isn't locked to today's path if it changes later (`/live/sub`, auth, ...).
 const LOCAL_IP_OPTION_KEY: &str = "screencam-local-ip";
 const RTSP_PORT_OPTION_KEY: &str = "screencam-rtsp-port";
+const ONVIF_PORT_OPTION_KEY: &str = "screencam-onvif-port";
+const APPLIED_FPS_OPTION_KEY: &str = "screencam-applied-fps";
+const APPLIED_QUALITY_OPTION_KEY: &str = "screencam-applied-quality";
 
 fn set_status(state: &str) {
     hbb_common::config::LocalConfig::set_option(
@@ -1418,6 +1483,21 @@ fn set_rtsp_port(port: u16) {
     hbb_common::config::LocalConfig::set_option(RTSP_PORT_OPTION_KEY.to_owned(), port.to_string());
 }
 
+fn set_onvif_port(port: u16) {
+    hbb_common::config::LocalConfig::set_option(ONVIF_PORT_OPTION_KEY.to_owned(), port.to_string());
+}
+
+/// What the running encoder was really created with.
+fn set_applied_encoding(cfg: &ScreenCamConfig) {
+    use hbb_common::config::LocalConfig;
+    LocalConfig::set_option(APPLIED_FPS_OPTION_KEY.to_owned(), cfg.fps.to_string());
+    let quality = ["low", "medium", "high"]
+        .into_iter()
+        .find(|name| screencam_policy::quality_ratio(name) == Some(cfg.quality))
+        .unwrap_or_default();
+    LocalConfig::set_option(APPLIED_QUALITY_OPTION_KEY.to_owned(), quality.to_owned());
+}
+
 fn set_local_ip(ip: &str) {
     hbb_common::config::LocalConfig::set_option(LOCAL_IP_OPTION_KEY.to_owned(), ip.to_owned());
 }
@@ -1434,7 +1514,7 @@ fn detect_local_ip() -> Option<String> {
     socket.local_addr().ok().map(|a| a.ip().to_string())
 }
 
-fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<CaptureExit> {
+fn capture_loop(mut cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<CaptureExit> {
     const TOPOLOGY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
     set_status("starting");
@@ -1512,6 +1592,9 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
     let height = plan.selected.info.height;
     let mut capturer = scrap::Capturer::new(plan.selected.display)?;
 
+    // Read after the waits above, which can last long enough to go stale.
+    let running_transmission = transmission_policy();
+    running_transmission.apply_to(&mut cfg);
     let keyframe_interval = (cfg.fps as usize * 2).max(1); // ~2s GOP, per the plan
     let encoder_status_name = encoder_name.clone();
     let encoder_cfg = EncoderCfg::HWRAM(HwRamEncoderConfig {
@@ -1538,6 +1621,12 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
         encoder_status_name
     );
     set_encoder_status(&encoder_status_name);
+    set_applied_encoding(&cfg);
+    log::info!(
+        "[screencam] transmitting at {} fps, quality {}",
+        cfg.fps,
+        cfg.quality
+    );
     log::info!(
         "[screencam] capturing display '{}' at {}x{}{}",
         display_id,
@@ -1589,6 +1678,11 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
         if state.reconfigure_generation.load(Ordering::SeqCst) != observed_generation {
             return Ok(CaptureExit::Reconfigure);
         }
+        let transmission = transmission_policy();
+        if transmission.needs_new_encoder(&running_transmission) {
+            log::info!("[screencam] fps or quality changed, rebuilding the encoder");
+            return Ok(CaptureExit::Reconfigure);
+        }
         if last_topology_check.elapsed() >= TOPOLOGY_POLL_INTERVAL {
             last_topology_check = Instant::now();
             let displays = display::DisplayInventory::enumerate()?;
@@ -1609,10 +1703,13 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
             set_rtsp_clients(clients);
         }
         let loop_start = Instant::now();
+        let mut screen_unchanged = false;
         match capturer.frame(spf) {
             Ok(frame) => {
                 capture_errors.record_success();
-                if frame.valid() {
+                if !frame.valid() {
+                    screen_unchanged = true;
+                } else {
                     let input = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     has_last_yuv = matches!(&input, EncodeInput::YUV(_));
                     encode_screen_cam_input(
@@ -1628,21 +1725,7 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 capture_errors.record_would_block();
-                // DXGI reports WouldBlock while the desktop and pointer are
-                // unchanged. Keep feeding the last converted image only while
-                // a preview is active, so the encoder's frame-count GOP still
-                // produces an IDR about every two wall-clock seconds.
-                if should_repeat_preview_frame(state.preview_tap.is_active(), has_last_yuv) {
-                    encode_screen_cam_input(
-                        &mut encoder,
-                        EncodeInput::YUV(&yuv),
-                        &state,
-                        &mut payloader,
-                        stream_epoch,
-                        start.elapsed(),
-                        RTP_MTU,
-                    );
-                }
+                screen_unchanged = true;
             }
             Err(e) => {
                 let rebuild = capture_errors.record_error();
@@ -1659,6 +1742,27 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
+        // DXGI delivers nothing while the desktop and pointer are unchanged.
+        // Repeating the last converted image keeps the video flowing, which is
+        // what stops an NVR from declaring the camera lost, and keeps the
+        // encoder's frame-count GOP producing an IDR about every two seconds.
+        if screen_unchanged
+            && should_repeat_last_frame(
+                transmission.motion_only,
+                state.preview_tap.is_active(),
+                has_last_yuv,
+            )
+        {
+            encode_screen_cam_input(
+                &mut encoder,
+                EncodeInput::YUV(&yuv),
+                &state,
+                &mut payloader,
+                stream_epoch,
+                start.elapsed(),
+                RTP_MTU,
+            );
+        }
         let elapsed = loop_start.elapsed();
         if elapsed < spf {
             std::thread::sleep(spf - elapsed);
@@ -1666,8 +1770,8 @@ fn capture_loop(cfg: ScreenCamConfig, state: Arc<SharedState>) -> ResultType<Cap
     }
 }
 
-fn should_repeat_preview_frame(preview_active: bool, has_last_yuv: bool) -> bool {
-    preview_active && has_last_yuv
+fn should_repeat_last_frame(motion_only: bool, preview_active: bool, has_last_yuv: bool) -> bool {
+    has_last_yuv && (!motion_only || preview_active)
 }
 
 fn encode_screen_cam_input(
@@ -3131,11 +3235,36 @@ mod preview_tap_tests {
     use super::*;
 
     #[test]
-    fn static_frame_is_repeated_only_for_an_active_preview_with_a_cached_image() {
-        assert!(should_repeat_preview_frame(true, true));
-        assert!(!should_repeat_preview_frame(false, true));
-        assert!(!should_repeat_preview_frame(true, false));
-        assert!(!should_repeat_preview_frame(false, false));
+    fn a_static_screen_keeps_transmitting_unless_limited_to_motion() {
+        // Continuous: with or without a preview.
+        assert!(should_repeat_last_frame(false, false, true));
+        assert!(should_repeat_last_frame(false, true, true));
+        // Motion only: a preview still needs its keyframes.
+        assert!(!should_repeat_last_frame(true, false, true));
+        assert!(should_repeat_last_frame(true, true, true));
+        // Nothing captured yet: nothing to repeat.
+        for motion_only in [false, true] {
+            assert!(!should_repeat_last_frame(motion_only, true, false));
+        }
+    }
+
+    #[test]
+    fn transmission_policy_defaults_to_continuous_and_local_config() {
+        let absent = TransmissionPolicy::parse("", "", "");
+        assert_eq!(absent, TransmissionPolicy::default());
+        let mut cfg = ScreenCamConfig::default();
+        cfg.fps = 7;
+        absent.apply_to(&mut cfg);
+        assert_eq!((cfg.fps, cfg.quality), (7, 0.5));
+
+        let motion = TransmissionPolicy::parse("motion", "", "");
+        assert!(motion.motion_only);
+        assert!(!motion.needs_new_encoder(&absent), "the mode applies live");
+
+        let faster = TransmissionPolicy::parse("", "20", "low");
+        assert!(faster.needs_new_encoder(&absent));
+        faster.apply_to(&mut cfg);
+        assert_eq!((cfg.fps, cfg.quality), (20, 0.3));
     }
 
     /// SPS + PPS + IDR, the shape a keyframe access unit really has.

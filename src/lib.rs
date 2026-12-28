@@ -65,6 +65,12 @@ mod ui_session_interface;
 
 mod hbbs_http;
 
+#[cfg_attr(
+    not(all(windows, feature = "screencam")),
+    allow(dead_code)
+)]
+mod screencam_policy;
+
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub mod clipboard_file;
 

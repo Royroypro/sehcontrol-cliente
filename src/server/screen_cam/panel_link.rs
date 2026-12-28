@@ -35,6 +35,8 @@ use hbb_common::{
     websocket::WsFramedStream,
 };
 
+use crate::screencam_policy::{self, UpdateTarget};
+
 use super::{apply_preview_start, apply_preview_stop, PreviewStartRequest, PreviewStopRequest};
 
 /// Matches the Dart channel so the panel sees the same cadence from either
@@ -94,6 +96,7 @@ async fn run() {
         match connect().await {
             Some(mut stream) => {
                 log::info!("[screencam] panel link connected");
+                fetch_policy();
                 session(&mut stream, &mut forwarder).await;
                 log::info!("[screencam] panel link disconnected");
             }
@@ -273,19 +276,69 @@ fn dispatch_start(data: &serde_json::Value) {
     log::info!("[screencam] panel link preview start {session} -> {outcome:?}");
 }
 
-/// The panel's display selection, which arrives on the same event as the rest
-/// of the ScreenCam policy.
+/// A policy change pushed by the panel.
 ///
 /// This has to be handled here for the same reason the preview commands do:
 /// with the window closed, the Dart channel that used to carry it does not
-/// exist, and the panel sat on "Aplicando cambio de pantalla…" forever because
-/// nothing on the device was listening.
-///
-/// Only the display fields are applied here. The rest of the policy
-/// (`licensed`, `desired_state`, `mode`, RTSP credentials) still travels
-/// through the UI's channel, so remotely enabling or disabling ScreenCam still
-/// needs the window open — the same gap, not yet closed.
+/// exist, and nothing on the device would be listening.
 fn dispatch_policy_update(data: &serde_json::Value) {
+    match screencam_policy::update_target(data, Config::get_id().as_str()) {
+        UpdateTarget::ThisDevice => apply_policy(data),
+        // Another machine of the same account. Applying it here would hand
+        // this one its credentials, its display and its on/off state.
+        UpdateTarget::OtherDevice => {}
+        UpdateTarget::Account => fetch_policy(),
+    }
+}
+
+/// Asks the panel for this device's current policy. Run on every connection,
+/// so a change made while this machine was off or offline is not lost.
+///
+/// On its own thread because `http_request_sync` brings its own runtime.
+fn fetch_policy() {
+    let api = crate::common::get_api_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+    );
+    let id = Config::get_id();
+    if api.is_empty() || id.is_empty() {
+        return;
+    }
+    let url = format!("{api}/api/client-policy?id={}", percent_encode(&id));
+    let spawned = std::thread::Builder::new()
+        .name("screencam-policy-fetch".to_owned())
+        .spawn(move || {
+            let response =
+                crate::common::http_request_sync(url, "GET".to_owned(), None, "{}".to_owned());
+            // The body carries the RTSP credentials: never log it.
+            match response.ok().and_then(|raw| policy_from_response(&raw)) {
+                Some(policy) => apply_policy(&policy),
+                None => log::warn!("[screencam] panel link: policy fetch failed, keeping the last"),
+            }
+        });
+    if let Err(e) = spawned {
+        log::error!("[screencam] panel link: policy thread failed to start: {e}");
+    }
+}
+
+/// `http_request_sync` wraps the reply as `{status_code, headers, body}`.
+fn policy_from_response(raw: &str) -> Option<serde_json::Value> {
+    let envelope = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    if envelope["status_code"].as_u64() != Some(200) {
+        return None;
+    }
+    let body = serde_json::from_str::<serde_json::Value>(envelope["body"].as_str()?).ok()?;
+    body.get("screen_cam").filter(|v| v.is_object()).cloned()
+}
+
+fn apply_policy(data: &serde_json::Value) {
+    for (key, value) in screencam_policy::values_from_panel(data) {
+        if LocalConfig::get_option(key) != value {
+            // The name only: two of these are credentials.
+            log::info!("[screencam] panel link: {key} updated");
+            LocalConfig::set_option(key.to_owned(), value);
+        }
+    }
     // Absent and invalid are different: an absent field means "unchanged" and
     // must not be turned into a write, while an invalid one is rejected rather
     // than passed to the applier.
@@ -548,6 +601,19 @@ mod tests {
         let unrelated = serde_json::json!({ "licensed": true, "mode": "managed" });
         assert_eq!(selected_of(&unrelated), None);
         assert_eq!(fallback_of(&unrelated), None);
+    }
+
+    #[test]
+    fn policy_is_read_only_from_a_successful_reply() {
+        let reply = |status: u16, body: &str| {
+            serde_json::json!({"status_code": status, "headers": {}, "body": body}).to_string()
+        };
+        let ok = policy_from_response(&reply(200, r#"{"screen_cam":{"fps":15}}"#)).unwrap();
+        assert_eq!(ok["fps"], 15);
+        assert!(policy_from_response(&reply(500, r#"{"screen_cam":{"fps":15}}"#)).is_none());
+        assert!(policy_from_response(&reply(200, r#"{"screen_cam":null}"#)).is_none());
+        assert!(policy_from_response(&reply(200, "<html>")).is_none());
+        assert!(policy_from_response("").is_none());
     }
 
     #[test]

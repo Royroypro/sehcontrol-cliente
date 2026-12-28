@@ -171,6 +171,20 @@ Future<ScreenCamPolicyApplyResult> applyScreenCamDisplayPolicyUpdate(
   }
 }
 
+enum ScreenCamUpdateTarget { thisDevice, otherDevice, account }
+
+/// The panel pushes every update to every connection of the account, so each
+/// device has to decide whether one is about itself. A block without a device
+/// is an account-wide notice: it always says `licensed: false`, so it must not
+/// be applied — this device's own policy has to be fetched instead.
+ScreenCamUpdateTarget screenCamUpdateTarget(Map screenCam, String ownId) {
+  final id = screenCam['rustdesk_id'];
+  if (id is! String || id.isEmpty) return ScreenCamUpdateTarget.account;
+  return id == ownId
+      ? ScreenCamUpdateTarget.thisDevice
+      : ScreenCamUpdateTarget.otherDevice;
+}
+
 /// Returns the historical (V1) ScreenCam fields **restricted to the keys
 /// actually present** in the payload.
 ///
@@ -229,6 +243,23 @@ Map<String, String> screenCamHistoricalPolicyValues(Map screenCam) {
     values['screencam-policy-onvif-port'] =
         _screenCamPortValue(screenCam['onvif_port_override']);
   }
+  // How the device transmits. Null returns it to its default; anything outside
+  // the contract is dropped, keeping the stored value. The service validates
+  // the same sets again (src/screencam_policy.rs).
+  void putIfValid(String field, String key, List<Object> allowed) {
+    if (!screenCam.containsKey(field)) return;
+    final value = screenCam[field];
+    if (value == null) {
+      values[key] = '';
+    } else if (allowed.contains(value)) {
+      values[key] = value.toString();
+    }
+  }
+
+  putIfValid('transmission_mode', 'screencam-transmission-mode',
+      const ['continuous', 'motion']);
+  putIfValid('fps', 'screencam-fps', const [5, 10, 15, 20, 25]);
+  putIfValid('quality', 'screencam-quality', const ['low', 'medium', 'high']);
   return values;
 }
 

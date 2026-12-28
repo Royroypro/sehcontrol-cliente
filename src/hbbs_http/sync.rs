@@ -115,6 +115,14 @@ fn screen_cam_status() -> Option<Value> {
             .parse::<i64>()
             .ok(),
         rtsp_user: LocalConfig::get_option_from_file("screencam-rtsp-user"),
+        transmission_mode: crate::server::screen_cam::transmission_mode_name(),
+        fps: LocalConfig::get_option("screencam-applied-fps")
+            .parse::<i64>()
+            .ok(),
+        quality: LocalConfig::get_option("screencam-applied-quality"),
+        onvif_port: LocalConfig::get_option("screencam-onvif-port")
+            .parse::<i64>()
+            .ok(),
         display_status: display_status
             .unwrap_or_else(crate::server::screen_cam::heartbeat_initial_display_status),
     }))
@@ -131,6 +139,10 @@ struct ScreenCamHeartbeatStatus {
     local_ip: String,
     rtsp_port: Option<i64>,
     rtsp_user: String,
+    transmission_mode: &'static str,
+    fps: Option<i64>,
+    quality: String,
+    onvif_port: Option<i64>,
     display_status: Value,
 }
 
@@ -180,6 +192,21 @@ fn build_screen_cam_status(status: ScreenCamHeartbeatStatus) -> Value {
     if let Some(rtsp_port) = status.rtsp_port {
         v.insert("rtsp_port".to_owned(), json!(rtsp_port));
     }
+    // What is really applied, so the panel can show a change as pending until
+    // this device confirms it.
+    v.insert(
+        "transmission_mode".to_owned(),
+        json!(status.transmission_mode),
+    );
+    if let Some(fps) = status.fps {
+        v.insert("fps".to_owned(), json!(fps));
+    }
+    if !status.quality.is_empty() {
+        v.insert("quality".to_owned(), json!(status.quality));
+    }
+    if let Some(onvif_port) = status.onvif_port {
+        v.insert("onvif_port".to_owned(), json!(onvif_port));
+    }
     // Lets the panel confirm the credentials it issued actually reached this
     // device, without ever echoing them back: a device reporting
     // `auth_enabled: false` while the panel thinks it sent a user is a
@@ -227,6 +254,10 @@ mod screen_cam_heartbeat_tests {
             local_ip: String::new(),
             rtsp_port: None,
             rtsp_user: String::new(),
+            transmission_mode: "continuous",
+            fps: None,
+            quality: String::new(),
+            onvif_port: None,
             display_status,
         }
     }
@@ -277,10 +308,16 @@ mod screen_cam_heartbeat_tests {
             "display_warning": "selected display is unavailable",
         }));
         input.raw_state = "disabled".to_owned();
+        input.fps = Some(15);
+        input.quality = "high".to_owned();
         input.licensed = true;
         input.desired_state = "running".to_owned();
         let screen_cam = build_screen_cam_status(input);
         assert_eq!(screen_cam["status"], "disabled");
+        assert_eq!(screen_cam["transmission_mode"], "continuous");
+        assert_eq!(screen_cam["fps"], 15);
+        assert_eq!(screen_cam["quality"], "high");
+        assert!(screen_cam.get("onvif_port").is_none());
         assert_eq!(screen_cam["actual_state"], "stopped");
         assert_eq!(screen_cam["licensed"], true);
         assert_eq!(screen_cam["desired_state"], "running");

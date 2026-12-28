@@ -1332,14 +1332,7 @@ pub fn main_set_local_option(key: String, value: String) {
 
     // These policy values must be written by the --server process so that
     // ScreenCam reads them from the same LocalConfig/profile it owns.
-    let is_screen_cam_policy = matches!(
-        key.as_str(),
-        "screencam-licensed"
-            | "screencam-desired-state"
-            | "screencam-mode"
-            | "screencam-rtsp-user"
-            | "screencam-rtsp-pass"
-    );
+    let is_screen_cam_policy = crate::screencam_policy::is_policy_key(&key);
 
     // The panel session token is mirrored to the --server process, which needs
     // it to open its own channel to the panel (ScreenCam previews must work

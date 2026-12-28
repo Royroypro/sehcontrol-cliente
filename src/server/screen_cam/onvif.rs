@@ -323,6 +323,8 @@ fn start_soap_server(
             }
         };
         log::info!("[screencam][onvif] SOAP services listening on 0.0.0.0:{onvif_port}");
+        // Only once bound: the panel compares it with the port it asked for.
+        super::set_onvif_port(onvif_port);
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let device_uuid = device_uuid.clone();

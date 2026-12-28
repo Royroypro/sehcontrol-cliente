@@ -1221,38 +1221,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     // must clear it, so there is no non-empty check here.
                     // Never logged, and the ACK below prints the name only.
                     set_local_option(name.clone(), value);
-                } else if name == "screencam-licensed" {
-                    if matches!(value.as_str(), "Y" | "N") {
-                        set_local_option(name.clone(), value);
-                    } else {
-                        updated = false;
-                    }
-                } else if name == "screencam-desired-state" {
-                    if matches!(value.as_str(), "running" | "stopped") {
-                        set_local_option(name.clone(), value);
-                    } else {
-                        updated = false;
-                    }
-                } else if name == "screencam-mode" {
-                    if matches!(value.as_str(), "local" | "managed" | "supervised") {
-                        set_local_option(name.clone(), value);
-                    } else {
-                        updated = false;
-                    }
-                } else if name == "screencam-rtsp-user" {
-                    let valid = value.is_empty()
-                        || (value.len() == 10
-                            && value.starts_with("seh_")
-                            && value[4..].bytes().all(|b| b.is_ascii_hexdigit()));
-                    if valid {
-                        set_local_option(name.clone(), value);
-                    } else {
-                        updated = false;
-                    }
-                } else if name == "screencam-rtsp-pass" {
-                    let valid = value.is_empty()
-                        || (value.len() == 12 && value.bytes().all(|b| b.is_ascii_alphanumeric()));
-                    if valid {
+                } else if crate::screencam_policy::is_policy_key(&name) {
+                    if crate::screencam_policy::is_valid(&name, &value) {
                         set_local_option(name.clone(), value);
                     } else {
                         updated = false;
