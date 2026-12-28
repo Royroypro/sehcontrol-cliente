@@ -983,14 +983,14 @@ class UserModel {
   }
 
   /// Android's own service listens to the panel and obeys it. The app only has
-  /// to ask, once and while someone is looking, for the permissions it needs.
+  /// to ask for the capture while someone is looking, so that the order does not.
   static Future<void> _prepareScreenCam() async {
     if (!isAndroid ||
         bind.mainGetLocalOption(key: 'screencam-licensed') != 'Y') {
       return;
     }
     try {
-      await gFFI.invokeMethod('screencam_prepare');
+      await gFFI.invokeMethod('screencam_prepare', true);
     } catch (e) {
       debugPrint('Failed to prepare ScreenCam: $e');
     }

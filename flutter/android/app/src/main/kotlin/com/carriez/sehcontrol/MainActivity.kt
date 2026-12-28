@@ -41,6 +41,8 @@ class MainActivity : FlutterActivity() {
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
+        var isInFront = false
+            private set
     }
 
     private val channelTag = "mChannel"
@@ -71,8 +73,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        isInFront = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        isInFront = true
+        ScreenCamSetup.onResume(this)
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -251,8 +260,15 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(true)
                 }
+                "screencam_is_stopped" -> result.success(ScreenCamService.isStopped(this))
+                "screencam_set_stopped" -> {
+                    val stopped = call.arguments == true
+                    ScreenCamService.setStopped(this, stopped)
+                    if (!stopped) ScreenCamSetup.onEnabled(this)
+                    result.success(true)
+                }
                 "screencam_prepare" -> {
-                    prepareScreenCam(this)
+                    ScreenCamSetup.prepare(this, call.arguments == true)
                     result.success(true)
                 }
                 GET_START_ON_BOOT_OPT -> {

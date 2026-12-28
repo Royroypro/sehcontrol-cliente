@@ -1,4 +1,9 @@
 <resources>
+    <!-- The ScreenCam app waits to be switched on. See src/screencam. -->
+    <bool name="screencam_starts_stopped">false</bool>
     <string name="app_name">Sehcontrol</string>
     <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when Sehcontrol screen sharing is established</string>
+    <string name="screencam_autostart">Turn on Autostart for Sehcontrol, so that the phone does not close ScreenCam to save energy.</string>
+    <string name="screencam_background_popup">Under Other permissions, allow Sehcontrol to open new windows while running in the background and to show on the Lock screen.</string>
+    <string name="screencam_open_settings">Open settings</string>
 </resources>

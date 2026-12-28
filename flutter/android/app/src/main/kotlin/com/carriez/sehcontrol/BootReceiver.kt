@@ -13,6 +13,8 @@ import io.flutter.embedding.android.FlutterActivity
 
 // Some manufacturers send this instead, after a fast start.
 const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+/** From ScreenCamService's own alarm. */
+const val ACTION_KEEP_LISTENING = "com.carriez.sehcontrol.KEEP_LISTENING"
 const val DEBUG_BOOT_COMPLETED = "com.carriez.sehcontrol.DEBUG_BOOT_COMPLETED"
 
 class BootReceiver : BroadcastReceiver() {
@@ -24,6 +26,7 @@ class BootReceiver : BroadcastReceiver() {
         val booted = intent.action == Intent.ACTION_BOOT_COMPLETED ||
                 intent.action == DEBUG_BOOT_COMPLETED
         if (booted || intent.action == ACTION_QUICKBOOT_POWERON ||
+            intent.action == ACTION_KEEP_LISTENING ||
             intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             // Only listens to the panel. Independent of the option below, which
             // is about sharing the screen.

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ScreenCam on its own: without what only remote control needs. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.carriez.sehcontrol">
+
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+
+    <application>
+        <service android:name="com.carriez.sehcontrol.InputService" tools:node="remove" />
+        <service android:name="com.carriez.sehcontrol.MainService" tools:node="remove" />
+        <service android:name="com.carriez.sehcontrol.FloatingWindowService" tools:node="remove" />
+    </application>
+</manifest>

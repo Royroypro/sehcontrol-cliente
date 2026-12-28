@@ -185,9 +185,11 @@ void runMainApp(bool startService) async {
   });
 }
 
-void runMobileApp() async {
+/// [home] replaces the whole app, which then looks for no updates: those are
+/// Sehcontrol's.
+void runMobileApp({Widget? home}) async {
   await initEnv(kAppTypeMain);
-  checkUpdate();
+  if (home == null) checkUpdate();
   if (isAndroid) androidChannelInit();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   // Must resolve before the first login attempt so LoginRequest.toJson() has
@@ -197,11 +199,17 @@ void runMobileApp() async {
   draggablePositions.load();
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
-  runApp(App());
+  runApp(App(mobileHome: home));
   // Wait for the first frame so dialogManager has a mounted Overlay before
   // we try to show a modal login dialog.
   WidgetsBinding.instance
       .addPostFrameCallback((_) => unawaited(_enforceLoginIfRequired()));
+  if (isAndroid) {
+    // The first time it asks for everything ScreenCam needs, before logging in.
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(
+        gFFI.invokeMethod('screencam_prepare',
+            bind.mainGetLocalOption(key: 'screencam-licensed') == 'Y')));
+  }
   await initUniLinks();
 }
 
@@ -479,6 +487,10 @@ WindowOptions getHiddenTitleBarWindowOptions(
 }
 
 class App extends StatefulWidget {
+  const App({Key? key, this.mobileHome}) : super(key: key);
+
+  final Widget? mobileHome;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -565,7 +577,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               ? const DesktopTabPage()
               : isWeb
                   ? WebHomePage()
-                  : HomePage(),
+                  : widget.mobileHome ?? HomePage(),
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,

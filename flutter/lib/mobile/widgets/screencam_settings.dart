@@ -1,15 +1,12 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:settings_ui/settings_ui.dart';
 
 import '../../common.dart';
-import '../../models/platform_model.dart';
-import '../../models/screencam_policy.dart';
+import 'screencam_control.dart';
 
-/// Read-only: the panel decides, and the phone only shows what happens. The one
-/// thing done here is what only whoever holds the phone can: authorize.
+/// The panel decides, and the phone shows what happens. Done here is only what
+/// belongs to whoever holds the phone: authorizing, and stopping it altogether.
 class ScreenCamSettings extends StatefulWidget {
   const ScreenCamSettings({Key? key}) : super(key: key);
 
@@ -17,41 +14,12 @@ class ScreenCamSettings extends StatefulWidget {
   State<ScreenCamSettings> createState() => _ScreenCamSettingsState();
 }
 
-class _ScreenCamSettingsState extends State<ScreenCamSettings> {
-  Timer? _timer;
-  late List<String> _status = _read();
-
-  List<String> _read() => [
-        'screencam-actual-state',
-        'screencam-last-error',
-        'screencam-local-ip',
-        'screencam-rtsp-port',
-        'screencam-rtsp-user',
-      ].map((key) => bind.mainGetLocalOption(key: key)).toList();
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      final status = _read();
-      if (status.join('|') != _status.join('|')) {
-        setState(() => _status = status);
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
+class _ScreenCamSettingsState extends State<ScreenCamSettings>
+    with ScreenCamPhoneState {
   @override
   Widget build(BuildContext context) {
-    final [state, lastError, localIp, rtspPort, rtspUser] = _status;
-    final view = screenCamPhoneStatus(state, lastError);
-    final ordered = state.isNotEmpty && state != 'disabled';
-    final url = screenCamRtspUrl(localIp, rtspPort);
+    final view = this.view;
+    final url = this.url;
     return SettingsSection(
       title: const Text('ScreenCam'),
       tiles: [
@@ -59,7 +27,7 @@ class _ScreenCamSettingsState extends State<ScreenCamSettings> {
           leading: Icon(Icons.videocam,
               color: view.isError
                   ? Colors.red
-                  : state == 'running'
+                  : ordered && actualState == 'running'
                       ? Colors.green
                       : null),
           title: Text(translate(view.text)),
@@ -88,6 +56,11 @@ class _ScreenCamSettingsState extends State<ScreenCamSettings> {
               showToast(translate('Copied'));
             },
           ),
+        SettingsTile(
+          leading: Icon(stopped ? Icons.play_arrow : Icons.stop),
+          title: Text('${translate(stopped ? 'Enable' : 'Disable')} ScreenCam'),
+          onPressed: (_) => toggle(),
+        ),
       ],
     );
   }

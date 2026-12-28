@@ -1,9 +1,8 @@
 package com.carriez.sehcontrol
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,11 +14,11 @@ import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.hjq.permissions.XXPermissions
 import ffi.FFI
 import io.flutter.embedding.android.FlutterActivity
 import org.json.JSONObject
@@ -40,6 +39,7 @@ class ScreenCamService : Service() {
     companion object {
         private const val TAG = "ScreenCamService"
         private const val EXT_PERMISSION = "PERMISSION"
+        private const val WATCH_INTERVAL = 15 * 60_000L
 
         /** Starts listening to the panel. Safe to repeat. Captures nothing. */
         fun listen(context: Context) = start(context, Intent(context, ScreenCamService::class.java))
@@ -50,7 +50,58 @@ class ScreenCamService : Service() {
             Intent(context, ScreenCamService::class.java).putExtra(EXT_PERMISSION, permission)
         )
 
+        /**
+         * Some manufacturers end the process to save energy and do not recreate
+         * its services. Android keeps the alarm, and starts it again.
+         */
+        private fun watch(context: Context, delay: Long) {
+            val alarm = keepListening(context)
+            val manager = context.getSystemService(ALARM_SERVICE) as AlarmManager
+            val at = SystemClock.elapsedRealtime() + delay
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm)
+                } else {
+                    manager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "could not set the alarm: $e")
+            }
+        }
+
+        private fun keepListening(context: Context): PendingIntent = PendingIntent.getBroadcast(
+            context, 0,
+            Intent(context, BootReceiver::class.java).setAction(ACTION_KEEP_LISTENING),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        )
+
+        /** Whoever holds the phone switched it off in the app's settings. */
+        fun isStopped(context: Context): Boolean = context
+            .getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
+            .getBoolean(
+                KEY_SCREENCAM_STOPPED,
+                context.resources.getBoolean(R.bool.screencam_starts_stopped)
+            )
+
+        /** Stopped, it obeys no order and does not come back by itself. */
+        fun setStopped(context: Context, stopped: Boolean) {
+            context.getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE).edit()
+                .putBoolean(KEY_SCREENCAM_STOPPED, stopped).apply()
+            if (!stopped) {
+                listen(context)
+                return
+            }
+            (context.getSystemService(ALARM_SERVICE) as AlarmManager).cancel(keepListening(context))
+            context.stopService(Intent(context, ScreenCamService::class.java))
+        }
+
         private fun start(context: Context, intent: Intent) {
+            if (isStopped(context)) return
+            watch(context, WATCH_INTERVAL)
             // Without it the native side would not find its settings. The app
             // stores it the first time it is opened.
             if (appDir(context).isEmpty()) return
@@ -75,14 +126,16 @@ class ScreenCamService : Service() {
         super.onCreate()
         Log.d(TAG, "onCreate")
         createChannels()
-        show(false)
         ScreenCapture.init(this)
         ScreenCapture.onScreenCamPermissionLost = {
             screenCam.letSleep()
             show(false)
         }
         FFI.initScreenCam(this)
+        // Before anything that translates: the first text loads the settings, and
+        // without their folder it loads none and the next change erases them.
         FFI.startScreenCam(appDir(this))
+        show(false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -112,6 +165,7 @@ class ScreenCamService : Service() {
         destroyed = true
         ScreenCapture.leaveScreenCam()
         screenCam.letSleep()
+        screenCam.permissionSettled()
         super.onDestroy()
     }
 
@@ -126,6 +180,8 @@ class ScreenCamService : Service() {
     // the same method in MainService.
     override fun onTaskRemoved(rootIntent: Intent?) {
         FFI.closeAllSessions()
+        // Some phones end the process along with the window.
+        watch(this, 5_000)
         super.onTaskRemoved(rootIntent)
     }
 
@@ -208,7 +264,12 @@ class ScreenCamService : Service() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val text = if (capturing) "screencam_recording_tip" else "screencam_listening_tip"
+        // One short line: it stays for as long as the service does.
+        val title = if (capturing) {
+            "ScreenCam: ${translate("screencam_status_running")}"
+        } else {
+            "ScreenCam"
+        }
         val notification = NotificationCompat.Builder(this, LISTENING_CHANNEL)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -216,9 +277,10 @@ class ScreenCamService : Service() {
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setColor(ContextCompat.getColor(this, R.color.primary))
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentTitle("ScreenCam")
-            .setContentText(translate(text))
+            .setContentTitle(title)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, flags))
+            // Android 14 lets it be swiped away although the service goes on.
+            .setDeleteIntent(keepListening(this))
             .build()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -234,35 +296,4 @@ class ScreenCamService : Service() {
             Log.w(TAG, "could not stay in the foreground: $e")
         }
     }
-}
-
-/**
- * Asks, once, for what an order from the panel needs when nobody has the app
- * open: showing Android's capture dialog, notifying, and not being put to sleep.
- */
-fun prepareScreenCam(activity: Activity) {
-    val prefs = activity.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-    if (prefs.getBoolean(KEY_SCREENCAM_PREPARED, false) || activity.isFinishing) return
-    val wanted = mutableListOf(
-        Manifest.permission.SYSTEM_ALERT_WINDOW,
-        Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
-    )
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        wanted.add(0, Manifest.permission.POST_NOTIFICATIONS)
-    }
-    val missing = wanted.filterNot { XXPermissions.isGranted(activity, it) }
-    val asked = { prefs.edit().putBoolean(KEY_SCREENCAM_PREPARED, true).apply() }
-    if (missing.isEmpty()) {
-        asked()
-        return
-    }
-    AlertDialog.Builder(activity)
-        .setTitle("ScreenCam")
-        .setMessage(translate("screencam_prepare_tip"))
-        .setPositiveButton(translate("OK")) { _, _ ->
-            asked()
-            XXPermissions.with(activity).permission(missing).request { _, _ -> }
-        }
-        .setNegativeButton(translate("Cancel")) { _, _ -> asked() }
-        .show()
 }

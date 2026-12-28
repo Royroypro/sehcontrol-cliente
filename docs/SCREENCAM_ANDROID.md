@@ -8,7 +8,13 @@ pantalla de los teléfonos del negocio (solo pantalla, misma red WiFi).
 - Etapa 1 hecha: un POCO con Android 17 transmite a 1920x1080 y se ve en VLC,
   con usuario y contraseña obligatorios.
 - El panel apaga y enciende ScreenCam con la app cerrada, sin iniciar el
-  servicio de compartir pantalla. Programado, **sin probar en un teléfono**.
+  servicio de compartir pantalla.
+- Probado en el POCO con la captura concedida por USB: sigue al apagar la
+  pantalla, y al reabrir la app Android la aprueba sin mostrar la ventana.
+- Probado con la app ScreenCam: tras reiniciar vuelve a capturar sola, segundos
+  después del primer desbloqueo.
+- Programado, **sin probar**: que la alarma levante el servicio si el teléfono
+  lo cierra.
 - Programado, **sin probar en un teléfono**: la sección ScreenCam en los
   ajustes de la app, y la IP actualizada cada 5 segundos aunque no transmita.
 - Sin probar: el DVR real.
@@ -23,11 +29,15 @@ pantalla de los teléfonos del negocio (solo pantalla, misma red WiFi).
   e iniciar sesión.
 - Android admite una sola captura a la vez. Por eso los dos servicios comparten
   la de `ScreenCapture.kt` cuando coinciden.
-- Sin preparación por USB: Android pide el permiso de captura tras cada
-  reinicio, y alguien toca "Aceptar". Después el panel puede apagar y encender
-  sin volver a preguntar, mientras Android no retire el permiso. Android 15 y
-  posteriores pueden retirarlo al bloquear la pantalla.
-- El aviso de que la pantalla se transmite siempre queda visible.
+- La primera vez que se abre, la app pide todos los permisos seguidos, también
+  el de captura. Android lo retira al apagar la pantalla, al cerrarse la app y
+  al reiniciar. Para que no vuelva a preguntar, una vez por teléfono y por USB:
+  `adb shell appops set com.carriez.sehcontrol PROJECT_MEDIA allow` (se quita
+  con `default`, y se pierde al desinstalar).
+- El aviso de que la pantalla se transmite siempre queda visible, en una línea.
+  Android 14 deja deslizarlo: el servicio lo vuelve a mostrar.
+- Quien tiene el teléfono puede detener ScreenCam en los ajustes de la app.
+  Detenido no escucha al panel ni vuelve solo; se inicia en el mismo sitio.
 - Sin credenciales el teléfono no transmite: "Quitar auth" lo detiene.
 - Puertos 8554 (RTSP) y 8000 (ONVIF); Android no permite los menores de 1024.
 - La vista previa del panel no se ofrece en teléfonos.
@@ -52,6 +62,19 @@ pantalla de los teléfonos del negocio (solo pantalla, misma red WiFi).
 
 El panel sale de su rama `feat/screencam-transmission-v2`. No publicarla hasta
 recuperar el código de SEHCAMARAS que solo está en producción.
+
+## ScreenCam como aplicación aparte
+
+Para teléfonos sin control remoto. Mismo código y misma cuenta, con otro
+identificador (`com.carriez.sehcontrol.screencam`), una sola pantalla
+(`lib/main_screencam.dart`) y sin accesibilidad, micrófono, cámara ni archivos
+(`android/app/src/screencam`). Se compila con `flutter/build_screencam.sh`.
+
+- Empieza inhabilitada. Habilitar, inhabilitar y cerrar sesión piden la
+  contraseña de la cuenta, que comprueba el panel: hace falta conexión.
+- No usar las dos con ScreenCam activo en el mismo teléfono: comparten puertos,
+  y Android admite una sola captura.
+- El permiso por USB se da a cada aplicación por separado.
 
 ## Cómo compilar
 

@@ -1,0 +1,3 @@
+<resources>
+    <bool name="screencam_starts_stopped">true</bool>
+</resources>
